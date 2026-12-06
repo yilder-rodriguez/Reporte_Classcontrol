@@ -7,16 +7,20 @@
 create table if not exists public.profiles (
   id          uuid primary key references auth.users(id) on delete cascade,
   full_name   text not null,
+  email       text,
   role        text not null default 'documentor' check (role in ('backend','frontend','documentor','fullstack','member','admin')),
+  is_active   boolean not null default true,
   created_at  timestamptz not null default now()
 );
+alter table public.profiles add column if not exists email text;
+alter table public.profiles add column if not exists is_active boolean not null default true;
 
 -- Crea el perfil automáticamente al registrarse
 create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
-  insert into public.profiles (id, full_name, role)
-  values (new.id, coalesce(new.raw_user_meta_data->>'full_name', split_part(new.email,'@',1)),
+  insert into public.profiles (id, full_name, email, role)
+  values (new.id, coalesce(new.raw_user_meta_data->>'full_name', split_part(new.email,'@',1)), new.email,
     case when new.raw_user_meta_data->>'role' in ('backend','frontend','documentor') then new.raw_user_meta_data->>'role' else 'documentor' end);
   return new;
 end $$;
@@ -27,9 +31,14 @@ create trigger on_auth_user_created
   for each row execute function public.handle_new_user();
 
 -- Helper: ¿el usuario actual es admin?
+create or replace function public.is_active_user()
+returns boolean language sql security definer stable set search_path = public as $$
+  select exists (select 1 from public.profiles where id = auth.uid() and is_active);
+$$;
+
 create or replace function public.is_admin()
 returns boolean language sql security definer stable set search_path = public as $$
-  select exists (select 1 from public.profiles where id = auth.uid() and role = 'admin');
+  select exists (select 1 from public.profiles where id = auth.uid() and role in ('fullstack','admin') and is_active);
 $$;
 
 -- 2) REPORTES ------------------------------------------------------------
@@ -81,9 +90,16 @@ alter table public.profiles drop constraint if exists profiles_role_check;
 alter table public.profiles add constraint profiles_role_check check (role in ('backend','frontend','documentor','fullstack','member','admin'));
 alter table public.profiles alter column role set default 'documentor';
 
+update public.profiles p set email = u.email from auth.users u where p.id = u.id and p.email is distinct from u.email;
+
+create or replace function public.is_active_user()
+returns boolean language sql security definer stable set search_path = public as $$
+  select exists (select 1 from public.profiles where id = auth.uid() and is_active);
+$$;
+
 create or replace function public.is_admin()
 returns boolean language sql security definer stable set search_path = public as $$
-  select exists (select 1 from public.profiles where id = auth.uid() and role in ('fullstack','admin'));
+  select exists (select 1 from public.profiles where id = auth.uid() and role in ('fullstack','admin') and is_active);
 $$;
 
 alter table public.report_schedules enable row level security;
@@ -94,14 +110,14 @@ grant insert, update on public.report_schedules to authenticated;
 grant select, insert on public.extension_requests to authenticated;
 grant update on public.extension_requests to authenticated;
 drop policy if exists "schedules_read" on public.report_schedules;
-create policy "schedules_read" on public.report_schedules for select to authenticated using (true);
+create policy "schedules_read" on public.report_schedules for select to authenticated using (public.is_active_user());
 drop policy if exists "schedules_admin_write" on public.report_schedules;
 create policy "schedules_admin_write" on public.report_schedules for all to authenticated using (public.is_admin()) with check (public.is_admin());
 drop policy if exists "extensions_read" on public.extension_requests;
-create policy "extensions_read" on public.extension_requests for select to authenticated using (user_id = auth.uid() or public.is_admin());
+create policy "extensions_read" on public.extension_requests for select to authenticated using ((user_id = auth.uid() and public.is_active_user()) or public.is_admin());
 drop policy if exists "extensions_create" on public.extension_requests;
 create policy "extensions_create" on public.extension_requests for insert to authenticated with check (
-  user_id = auth.uid() and status = 'pendiente' and evidence_path like auth.uid()::text || '/prorrogas/%'
+  user_id = auth.uid() and public.is_active_user() and status = 'pendiente' and evidence_path like auth.uid()::text || '/prorrogas/%'
 );
 drop policy if exists "extensions_admin_update" on public.extension_requests;
 create policy "extensions_admin_update" on public.extension_requests for update to authenticated using (public.is_admin()) with check (public.is_admin());
@@ -151,17 +167,17 @@ drop policy if exists "reports_insert" on public.reports;
 drop policy if exists "reports_update" on public.reports;
 drop policy if exists "reports_delete" on public.reports;
 create policy "reports_select" on public.reports for select to authenticated
-  using (user_id = auth.uid() or public.is_admin());
+  using ((user_id = auth.uid() and public.is_active_user()) or public.is_admin());
 create policy "reports_insert" on public.reports for insert to authenticated
-  with check (user_id = auth.uid() and (
+  with check (user_id = auth.uid() and public.is_active_user() and (
     not exists (select 1 from public.report_schedules s where s.weekend = reports.weekend and s.due_at < now())
     or exists (select 1 from public.extension_requests x where x.user_id = auth.uid()
       and x.weekend = reports.weekend and x.status = 'aprobada' and x.approved_until >= now())
   ));
 create policy "reports_update" on public.reports for update to authenticated
-  using (user_id = auth.uid() and status <> 'aprobado');
+  using (user_id = auth.uid() and public.is_active_user() and status <> 'aprobado');
 create policy "reports_delete" on public.reports for delete to authenticated
-  using ((user_id = auth.uid() and status <> 'aprobado') or public.is_admin());
+  using ((user_id = auth.uid() and public.is_active_user() and status <> 'aprobado') or public.is_admin());
 
 -- evidences
 drop policy if exists "evidences_select" on public.evidences;
@@ -169,13 +185,13 @@ drop policy if exists "evidences_insert" on public.evidences;
 drop policy if exists "evidences_delete" on public.evidences;
 create policy "evidences_select" on public.evidences for select to authenticated
   using (exists (select 1 from public.reports r
-                 where r.id = report_id and (r.user_id = auth.uid() or public.is_admin())));
+                 where r.id = report_id and ((r.user_id = auth.uid() and public.is_active_user()) or public.is_admin())));
 create policy "evidences_insert" on public.evidences for insert to authenticated
   with check (exists (select 1 from public.reports r
-                      where r.id = report_id and r.user_id = auth.uid()));
+                      where r.id = report_id and r.user_id = auth.uid() and public.is_active_user()));
 create policy "evidences_delete" on public.evidences for delete to authenticated
   using (exists (select 1 from public.reports r
-                 where r.id = report_id and ((r.user_id = auth.uid() and r.status <> 'aprobado') or public.is_admin())));
+                      where r.id = report_id and ((r.user_id = auth.uid() and public.is_active_user() and r.status <> 'aprobado') or public.is_admin())));
 
 -- 6) STORAGE (bucket privado para los archivos) --------------------------
 insert into storage.buckets (id, name, public)
@@ -189,11 +205,11 @@ drop policy if exists "evid_storage_delete" on storage.objects;
 
 -- Cada usuario sube dentro de su carpeta: <user_id>/<report_id>/archivo
 create policy "evid_storage_insert" on storage.objects for insert to authenticated
-  with check (bucket_id = 'evidencias' and (storage.foldername(name))[1] = auth.uid()::text);
+  with check (bucket_id = 'evidencias' and public.is_active_user() and (storage.foldername(name))[1] = auth.uid()::text);
 create policy "evid_storage_select" on storage.objects for select to authenticated
-  using (bucket_id = 'evidencias' and ((storage.foldername(name))[1] = auth.uid()::text or public.is_admin()));
+  using (bucket_id = 'evidencias' and (((storage.foldername(name))[1] = auth.uid()::text and public.is_active_user()) or public.is_admin()));
 create policy "evid_storage_delete" on storage.objects for delete to authenticated
-  using (bucket_id = 'evidencias' and ((storage.foldername(name))[1] = auth.uid()::text or public.is_admin()));
+  using (bucket_id = 'evidencias' and (((storage.foldername(name))[1] = auth.uid()::text and public.is_active_user()) or public.is_admin()));
 
 -- 7) HACER FULLSTACK A LA CUENTA INICIAL (después de crearla en Auth > Users)
 -- update public.profiles set role = 'fullstack' where id = (select id from auth.users where email = 'correo-del-fullstack@ejemplo.com');

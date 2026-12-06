@@ -11,8 +11,8 @@ serve(async (req) => {
     const {data:{user},error}=await auth.auth.getUser();
     if(error||!user)return new Response('No autorizado',{status:401,headers:cors});
     const db=createClient(url,service);
-    const {data:profile}=await db.from('profiles').select('role').eq('id',user.id).single();
-    if(!['fullstack','admin'].includes(profile?.role||''))return new Response('Solo fullstack puede crear usuarios',{status:403,headers:cors});
+    const {data:profile}=await db.from('profiles').select('role,is_active').eq('id',user.id).single();
+    if(!['fullstack','admin'].includes(profile?.role||'')||profile?.is_active===false)return new Response('Solo una cuenta fullstack activa puede crear usuarios',{status:403,headers:cors});
 
     const {fullName,email,password,role}=await req.json();
     if(!fullName?.trim()||!email?.trim()||typeof password!=='string'||password.length<8||!['backend','frontend','documentor'].includes(role))
@@ -21,7 +21,11 @@ serve(async (req) => {
       email:email.trim(),password,email_confirm:true,
       user_metadata:{full_name:fullName.trim(),role}
     });
-    if(createError)throw createError;
+    if(createError){
+      if(/Database error saving new user|profiles_role_check|check constraint/i.test(createError.message))
+        return Response.json({error:'La base de datos aún tiene la regla antigua de roles. Ejecuta supabase/migrations/20261206_user_accounts.sql en el SQL Editor y vuelve a intentar.'},{status:400,headers:cors});
+      throw createError;
+    }
     return Response.json({id:created.user.id,fullName:fullName.trim(),email:created.user.email,role},{headers:cors});
   } catch(error) {
     const message=error instanceof Error?error.message:'Error al crear el usuario';

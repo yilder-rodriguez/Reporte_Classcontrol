@@ -156,6 +156,12 @@ async function handleSession(session) {
     await sb.auth.signOut();
     return;
   }
+  if (data.is_active === false) {
+    showAuthMsg('Tu cuenta está desactivada. Comunícate con el equipo fullstack.');
+    $('#auth-view').classList.remove('d-none');
+    await sb.auth.signOut();
+    return;
+  }
   state.profile = data;
   await enterApp();
 }
@@ -224,6 +230,30 @@ async function loadAdminData() {
     state.members.map(m => `<option value="${esc(m.id)}">${esc(m.full_name)}</option>`).join('');
   sel.value = current;
   renderAdminRequests();
+  renderAdminUsers();
+}
+
+function renderAdminUsers() {
+  const body=$('#adm-users');
+  if(!body)return;
+  body.innerHTML=state.members.map(m=>{
+    const active=m.is_active!==false, privileged=['admin','fullstack'].includes(m.role), self=m.id===state.user.id;
+    return `<tr><td class="fw-semibold">${esc(m.full_name)}</td><td>${esc(m.email||'—')}</td><td>${esc(roleLabels[m.role]||m.role)}</td><td><span class="badge ${active?'text-bg-success':'text-bg-secondary'}">${active?'Activa':'Desactivada'}</span></td><td class="text-end">${privileged||self?'<span class="small text-muted">Protegida</span>':`<button class="btn btn-sm ${active?'btn-outline-danger':'btn-outline-success'}" data-user-toggle="${esc(m.id)}" data-next-active="${!active}">${active?'Desactivar':'Activar'}</button>`}</td></tr>`;
+  }).join('')||'<tr><td colspan="5" class="text-muted">No hay cuentas registradas.</td></tr>';
+  $$('[data-user-toggle]',body).forEach(button=>button.addEventListener('click',async()=>{
+    const shouldActivate=button.dataset.nextActive==='true';
+    const person=state.members.find(m=>m.id===button.dataset.userToggle);
+    if(!person)return;
+    if(!confirm(`${shouldActivate?'¿Activar':'¿Desactivar'} la cuenta de ${person.full_name}?`))return;
+    setBusy(button,true,shouldActivate?'Activando…':'Desactivando…');
+    const {data,error}=await sb.functions.invoke('manage-user',{body:{userId:person.id,active:shouldActivate}});
+    if(error){
+      let message=error.message;
+      try{const payload=await error.context?.json();message=payload?.error||payload?.message||message;}catch{}
+      toast(message,'danger');setBusy(button,false);return;
+    }
+    toast(`Cuenta ${shouldActivate?'activada':'desactivada'}.`);await loadAdminData();
+  }));
 }
 
 async function loadSchedule() {
@@ -697,7 +727,7 @@ function bindEvents() {
     setBusy(btn,true,'Creando…');
     try {
       const {data,error}=await sb.functions.invoke('create-user',{body:{fullName:name,email:$('#user-email').value.trim(),password,role:$('#user-role').value}});
-      if(error)throw error;
+      if(error){let message=error.message;try{const payload=await error.context?.json();message=payload?.error||payload?.message||message;}catch{}throw new Error(message);}
       $('#form-create-user').reset(); toast(`Cuenta creada para ${data.fullName}.`); await loadAdminData();
     } catch(err) { fail(err,'No se pudo crear la cuenta'); }
     finally { setBusy(btn,false); }
