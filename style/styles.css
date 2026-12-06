@@ -64,6 +64,8 @@ body {
   border: 1px solid rgba(255, 255, 255, .3);
   backdrop-filter: blur(4px);
 }
+.brand-mark img { width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
+.navbar-logo { width: 30px; height: 30px; object-fit: contain; border-radius: 7px; }
 .brand-mark-sm {
   width: 48px; height: 48px; font-size: 1.5rem; margin: 0 auto;
   background: var(--brand); color: #fff; border: 0;

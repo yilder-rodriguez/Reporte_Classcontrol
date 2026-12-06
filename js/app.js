@@ -703,23 +703,18 @@ function bindEvents() {
     if (error) showAuthMsg(authError(error.message));
   });
 
-  // Registro
-  $('#form-register').addEventListener('submit', async e => {
+  // Alta de usuarios: el servidor valida que quien llama sea fullstack.
+  $('#form-create-user').addEventListener('submit', async e => {
     e.preventDefault();
-    const name = $('#reg-name').value.trim();
-    const pass = $('#reg-pass').value;
-    if (!name) return showAuthMsg('Escribe tu nombre completo.');
-    if (pass.length < 6) return showAuthMsg('La contraseña debe tener al menos 6 caracteres.');
-    const btn = e.submitter || $('button[type=submit]', e.target);
-    setBusy(btn, true, 'Creando cuenta…');
-    const { data, error } = await sb.auth.signUp({
-      email: $('#reg-email').value.trim(),
-      password: pass,
-      options: { data: { full_name: name, role: $('#reg-role').value } }
-    });
-    setBusy(btn, false);
-    if (error) return showAuthMsg(authError(error.message));
-    if (!data.session) showAuthMsg('Cuenta creada. Revisa tu correo para confirmarla y luego ingresa.', 'success');
+    const btn=$('#btn-create-user'), name=$('#user-name').value.trim(), password=$('#user-password').value;
+    if(password.length<8)return toast('La contraseña inicial debe tener al menos 8 caracteres.','warning');
+    setBusy(btn,true,'Creando…');
+    try {
+      const {data,error}=await sb.functions.invoke('create-user',{body:{fullName:name,email:$('#user-email').value.trim(),password,role:$('#user-role').value}});
+      if(error)throw error;
+      $('#form-create-user').reset(); toast(`Cuenta creada para ${data.fullName}.`); await loadAdminData();
+    } catch(err) { fail(err,'No se pudo crear la cuenta'); }
+    finally { setBusy(btn,false); }
   });
 
   $('#btn-logout').addEventListener('click', () => sb.auth.signOut());

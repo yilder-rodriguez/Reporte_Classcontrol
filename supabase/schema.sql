@@ -205,5 +205,5 @@ create policy "evid_storage_select" on storage.objects for select to authenticat
 create policy "evid_storage_delete" on storage.objects for delete to authenticated
   using (bucket_id = 'evidencias' and ((storage.foldername(name))[1] = auth.uid()::text or public.is_admin()));
 
--- 7) HACER ADMIN A UN USUARIO (ejecutar después de que se registre) ------
--- update public.profiles set role = 'admin' where id = (select id from auth.users where email = 'tu-correo@ejemplo.com');
+-- 7) HACER FULLSTACK A LA CUENTA INICIAL (después de crearla en Auth > Users)
+-- update public.profiles set role = 'fullstack' where id = (select id from auth.users where email = 'correo-del-fullstack@ejemplo.com');
