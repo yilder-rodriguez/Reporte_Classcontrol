@@ -30,10 +30,10 @@ Aplicación web para organizar los reportes semanales de ClassControl. Cada inte
 
 | Rol | Acceso |
 | --- | --- |
-| **Backend** | Crear y consultar sus reportes; adjuntar archivos; pedir apoyo o un día adicional para entregar. |
+| **Backend** | Crear y consultar sus reportes; adjuntar archivos y pedir un día adicional para entregar. |
 | **Frontend** | Las mismas funciones de integrante, con su rol visible en el sistema. |
 | **Documentador** | Las mismas funciones de integrante, con su rol visible en el sistema. |
-| **Fullstack** | Crear cuentas de los otros roles, configurar fechas límite, revisar reportes y prórrogas, consultar faltantes, ver mensajes de apoyo y exportar información. |
+| **Fullstack** | Crear cuentas de los otros roles, configurar fechas límite, revisar reportes y prórrogas, consultar faltantes y exportar información. |
 
 El formulario de registro público fue retirado. Fullstack crea las cuentas desde el panel del equipo.
 
@@ -55,10 +55,9 @@ El formulario de registro público fue retirado. Fullstack crea las cuentas desd
 - Después del vencimiento, la base de datos impide enviar el reporte de esa semana.
 - El panel muestra quién entregó y quién falta. Fullstack puede enviar un recordatorio por correo a los pendientes con el botón **Avisar**.
 
-### Apoyo y prórrogas
+### Prórrogas
 
-- Los integrantes pueden dejar mensajes para el equipo fullstack.
-- Si venció la fecha, pueden solicitar una prórroga de un día con una foto y la explicación del motivo.
+- Si venció la fecha, los integrantes pueden solicitar una prórroga de un día con una foto y la explicación del motivo.
 - Fullstack aprueba o rechaza la solicitud. Si la aprueba, el sistema abre el plazo hasta un día después de la aprobación.
 
 ### Exportaciones

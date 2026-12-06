@@ -58,16 +58,12 @@ create table if not exists public.evidences (
 );
 create index if not exists evidences_report_idx on public.evidences (report_id);
 
--- 3b) Fechas límite, solicitudes de apoyo/prórroga y avisos ----------------
+-- 3b) Fechas límite, solicitudes de prórroga y avisos ----------------------
 create table if not exists public.report_schedules (
   weekend date primary key,
   due_at timestamptz not null,
   updated_by uuid references public.profiles(id),
   updated_at timestamptz not null default now()
-);
-create table if not exists public.support_messages (
-  id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id),
-  message text not null, created_at timestamptz not null default now()
 );
 create table if not exists public.extension_requests (
   id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id),
@@ -91,22 +87,16 @@ returns boolean language sql security definer stable set search_path = public as
 $$;
 
 alter table public.report_schedules enable row level security;
-alter table public.support_messages enable row level security;
 alter table public.extension_requests enable row level security;
 alter table public.email_outbox enable row level security;
 grant select on public.report_schedules to authenticated;
 grant insert, update on public.report_schedules to authenticated;
-grant select, insert on public.support_messages to authenticated;
 grant select, insert on public.extension_requests to authenticated;
 grant update on public.extension_requests to authenticated;
 drop policy if exists "schedules_read" on public.report_schedules;
 create policy "schedules_read" on public.report_schedules for select to authenticated using (true);
 drop policy if exists "schedules_admin_write" on public.report_schedules;
 create policy "schedules_admin_write" on public.report_schedules for all to authenticated using (public.is_admin()) with check (public.is_admin());
-drop policy if exists "support_read" on public.support_messages;
-create policy "support_read" on public.support_messages for select to authenticated using (user_id = auth.uid() or public.is_admin());
-drop policy if exists "support_create" on public.support_messages;
-create policy "support_create" on public.support_messages for insert to authenticated with check (user_id = auth.uid());
 drop policy if exists "extensions_read" on public.extension_requests;
 create policy "extensions_read" on public.extension_requests for select to authenticated using (user_id = auth.uid() or public.is_admin());
 drop policy if exists "extensions_create" on public.extension_requests;

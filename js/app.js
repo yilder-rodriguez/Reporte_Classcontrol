@@ -185,8 +185,6 @@ async function refreshAll() {
   try {
     await loadMine();
     await loadSchedule();
-    const {data: support}=await sb.from('support_messages').select('*').eq('user_id',state.user.id).order('created_at',{ascending:false}).limit(5);
-    $('#support-history').innerHTML=(support||[]).map(m=>`<div>${esc(new Date(m.created_at).toLocaleString('es-CO'))}: ${esc(m.message)}</div>`).join('');
     if (isFullstack()) await loadAdminData();
     renderMine();
     if (isFullstack()) renderAdmin();
@@ -206,22 +204,19 @@ async function loadMine() {
 }
 
 async function loadAdminData() {
-  const [reps, mems, extensions, support] = await Promise.all([
+  const [reps, mems, extensions] = await Promise.all([
     sb.from('reports').select('*, evidences(count)')
       .order('weekend', { ascending: false })
       .order('created_at', { ascending: false }),
     sb.from('profiles').select('*').order('full_name'),
-    sb.from('extension_requests').select('*').eq('status','pendiente').order('requested_at'),
-    sb.from('support_messages').select('*').order('created_at',{ascending:false}).limit(30)
+    sb.from('extension_requests').select('*').eq('status','pendiente').order('requested_at')
   ]);
   if (reps.error) throw reps.error;
   if (mems.error) throw mems.error;
   if (extensions.error) throw extensions.error;
-  if (support.error) throw support.error;
   state.all = reps.data || [];
   state.members = mems.data || [];
   state.extensions = extensions.data || [];
-  state.support = support.data || [];
 
   const sel = $('#adm-member');
   const current = sel.value;
@@ -636,14 +631,6 @@ function exportCSV() {
   URL.revokeObjectURL(a.href);
 }
 
-async function sendSupport() {
-  const message = $('#support-message').value.trim();
-  if (!message) return toast('Escribe tu mensaje.', 'warning');
-  const { error } = await sb.from('support_messages').insert({user_id:state.user.id,message});
-  if (error) return fail(error,'No se pudo enviar el mensaje');
-  $('#support-message').value=''; toast('Mensaje enviado al equipo fullstack.');
-}
-
 async function requestExtension() {
   const file = $('#extension-photo').files[0], reason = $('#extension-reason').value.trim();
   if (!file || !file.type.startsWith('image/')) return toast('Adjunta una foto de evidencia.', 'warning');
@@ -667,9 +654,8 @@ async function saveSchedule() {
 }
 
 function renderAdminRequests() {
-  const exts=state.extensions||[], msgs=state.support||[];
+  const exts=state.extensions||[];
   $('#adm-extensions').innerHTML='<h6>Solicitudes de prórroga</h6>'+ (exts.length?exts.map(x=>`<div class="border rounded p-2 mb-2"><strong>${esc(memberName(x.user_id))}</strong> · ${esc(weekendLabel(x.weekend))}<p class="mb-1">${esc(x.reason)}</p><button class="btn btn-sm btn-outline-primary me-1" data-evidence="${esc(x.evidence_path)}">Ver foto</button><button class="btn btn-sm btn-success" data-extension="${esc(x.id)}">Aprobar un día</button><button class="btn btn-sm btn-outline-danger ms-1" data-extension="${esc(x.id)}" data-approve="false">Rechazar</button></div>`).join(''):'<p class="text-muted small">No hay solicitudes pendientes.</p>');
-  $('#adm-support').innerHTML='<h6>Mensajes de apoyo</h6>'+msgs.slice(0,8).map(m=>`<div class="border-bottom py-1 small"><strong>${esc(memberName(m.user_id))}</strong>: ${esc(m.message)}</div>`).join('');
   $$('[data-extension]').forEach(b=>b.onclick=async()=>{const {error}=await sb.rpc('review_extension',{p_id:b.dataset.extension,p_approve:b.dataset.approve!=='false'});if(error)return fail(error,'No se pudo revisar');toast('Solicitud revisada.');await refreshAll();});
   $$('[data-evidence]').forEach(b=>b.onclick=async()=>{const {data,error}=await sb.storage.from(BUCKET).createSignedUrl(b.dataset.evidence,3600);if(error)return fail(error,'No se pudo abrir la foto');window.open(data.signedUrl,'_blank','noopener');});
 }
@@ -755,7 +741,6 @@ function bindEvents() {
   $('#adm-search').addEventListener('input', renderAdmin);
   $('#adm-all-weekends').addEventListener('click', () => { $('#adm-weekend').value = ''; renderAdmin(); });
   $('#adm-export').addEventListener('click', exportCSV);
-  $('#btn-support').addEventListener('click', sendSupport);
   $('#btn-extension').addEventListener('click', requestExtension);
   $('#btn-schedule').addEventListener('click', saveSchedule);
   $('#btn-notify-missing').addEventListener('click', async()=>{const {error}=await sb.functions.invoke('brevo-notify',{body:{action:'missing_members',weekend:snapISO($('#schedule-weekend').value)}});if(error)return fail(error,'No se pudieron notificar los pendientes');toast('Avisos enviados a quienes faltan.');});

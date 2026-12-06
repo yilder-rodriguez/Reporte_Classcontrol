@@ -37,7 +37,7 @@ serve(async (req) => {
       const missing = (members || []).filter(m => !delivered.has(m.id));
       const recipients = [];
       for (const member of missing) { const { data } = await db.auth.admin.getUserById(member.id); if (data.user?.email) recipients.push({ email:data.user.email,name:member.full_name }); }
-      await sendMail(apiKey, fromEmail, fromName, recipients, `Reporte pendiente: semana ${weekend}`, `Aún no aparece tu reporte de la semana ${weekend}. Comunícate con el equipo fullstack si necesitas apoyo.`);
+      await sendMail(apiKey, fromEmail, fromName, recipients, `Reporte pendiente: semana ${weekend}`, `Aún no aparece tu reporte de la semana ${weekend}. Si tienes inconvenientes, comunícate directamente con el equipo fullstack.`);
       const { data: admins } = await db.from('profiles').select('id,full_name').in('role',['fullstack','admin']);
       const adminRecipients=[];
       for(const admin of admins||[]){const {data}=await db.auth.admin.getUserById(admin.id);if(data.user?.email)adminRecipients.push({email:data.user.email,name:admin.full_name});}
