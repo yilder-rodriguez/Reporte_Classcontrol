@@ -206,7 +206,7 @@ async function enterApp() {
   const canViewTeamReports = isFullstack() || isReportManager();
   $('#tab-admin').classList.toggle('d-none', !canViewTeamReports);
   $('#tab-admin button').textContent = isReportManager() ? 'Reportes del equipo' : 'Panel del equipo';
-  $('#admin-management').classList.toggle('d-none', isReportManager());
+  $('#admin-management').classList.toggle('d-none', !isFullstack());
   ['mine','new'].forEach(view => {
     const tab = $(`#main-tabs [data-view="${view}"]`);
     if (tab) tab.closest('li').classList.toggle('d-none', isReportManager());
@@ -334,6 +334,9 @@ async function invokeManageUser(body) {
   if(error){
     let message=error.message;
     try{const payload=await error.context?.json();message=payload?.error||payload?.message||message;}catch{}
+    if (/Failed to send a request to the Edge Function|FunctionsFetchError/i.test(message)) {
+      message='No se pudo conectar con la función manage-user. Confirma que esté desplegada en Supabase y vuelve a publicar la página.';
+    }
     throw new Error(message);
   }
   return data;
