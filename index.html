@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reportes ClassControl</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <link href="style/styles.css" rel="stylesheet">
+</head>
+<body>
+
+  <!-- Aviso si falta configurar Supabase -->
+  <div id="config-warning" class="alert alert-danger m-3 d-none">
+    <strong>Falta configurar Supabase.</strong> Abre <code>js/config.js</code> y pega tu
+    <em>Project URL</em> y tu <em>anon public key</em> (Supabase &rarr; Project Settings &rarr; API).
+  </div>
+
+  <!-- ===================== LOGIN / REGISTRO ===================== -->
+  <section id="auth-view" class="auth-wrap d-none">
+    <div class="container">
+      <div class="row justify-content-center align-items-center min-vh-100 py-4">
+        <div class="col-lg-6 d-none d-lg-block text-white pe-5">
+          <div class="brand-mark mb-4"><i class="bi bi-clipboard2-check"></i></div>
+          <h1 class="display-5 fw-bold">Reportes ClassControl</h1>
+          <p class="lead opacity-75">Cada fin de semana, cada integrante sube sus evidencias de trabajo y el equipo lleva el control en un solo lugar.</p>
+          <ul class="list-unstyled mt-4 opacity-90">
+            <li class="mb-2"><i class="bi bi-check2-circle me-2"></i>Reportes y evidencias por fin de semana</li>
+            <li class="mb-2"><i class="bi bi-check2-circle me-2"></i>Revisión y aprobación del administrador</li>
+            <li class="mb-2"><i class="bi bi-check2-circle me-2"></i>Quién entregó y quién falta, al instante</li>
+          </ul>
+        </div>
+
+        <div class="col-md-8 col-lg-5">
+          <div class="card shadow-lg border-0 auth-card">
+            <div class="card-body p-4 p-md-5">
+              <div class="text-center d-lg-none mb-3">
+                <div class="brand-mark brand-mark-sm"><i class="bi bi-clipboard2-check"></i></div>
+                <h4 class="mt-2 mb-0 fw-bold">Reportes ClassControl</h4>
+              </div>
+
+              <ul class="nav nav-tabs nav-fill mb-4" role="tablist">
+                <li class="nav-item" role="presentation">
+                  <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-login" type="button" role="tab">Ingresar</button>
+                </li>
+                <li class="nav-item" role="presentation">
+                  <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-register" type="button" role="tab">Registrarme</button>
+                </li>
+              </ul>
+
+              <div id="auth-msg" class="alert d-none" role="alert"></div>
+
+              <div class="tab-content">
+                <!-- Login -->
+                <div class="tab-pane fade show active" id="tab-login" role="tabpanel">
+                  <form id="form-login" novalidate>
+                    <div class="mb-3">
+                      <label class="form-label" for="login-email">Correo</label>
+                      <input id="login-email" type="email" class="form-control form-control-lg" autocomplete="email" required>
+                    </div>
+                    <div class="mb-4">
+                      <label class="form-label" for="login-pass">Contraseña</label>
+                      <input id="login-pass" type="password" class="form-control form-control-lg" autocomplete="current-password" required>
+                    </div>
+                    <button class="btn btn-primary btn-lg w-100" type="submit">Entrar</button>
+                  </form>
+                </div>
+
+                <!-- Registro -->
+                <div class="tab-pane fade" id="tab-register" role="tabpanel">
+                  <form id="form-register" novalidate>
+                    <div class="mb-3">
+                      <label class="form-label" for="reg-name">Nombre completo</label>
+                      <input id="reg-name" type="text" class="form-control form-control-lg" autocomplete="name" required>
+                    </div>
+                    <div class="mb-3">
+                      <label class="form-label" for="reg-email">Correo</label>
+                      <input id="reg-email" type="email" class="form-control form-control-lg" autocomplete="email" required>
+                    </div>
+                    <div class="mb-4">
+                      <label class="form-label" for="reg-pass">Contraseña</label>
+                      <input id="reg-pass" type="password" class="form-control form-control-lg" minlength="6" autocomplete="new-password" required>
+                      <div class="form-text">Mínimo 6 caracteres.</div>
+                    </div>
+                    <button class="btn btn-primary btn-lg w-100" type="submit">Crear cuenta</button>
+                  </form>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== APLICACIÓN ===================== -->
+  <div id="app-view" class="d-none">
+    <nav class="navbar navbar-dark app-navbar">
+      <div class="container">
+        <span class="navbar-brand fw-semibold mb-0">
+          <i class="bi bi-clipboard2-check me-2"></i>Reportes ClassControl
+        </span>
+        <div class="d-flex align-items-center gap-3 text-white">
+          <div class="text-end lh-sm d-none d-sm-block">
+            <div id="nav-name" class="fw-semibold"></div>
+            <span id="nav-role" class="badge bg-light text-dark"></span>
+          </div>
+          <button id="btn-logout" class="btn btn-outline-light btn-sm" type="button">
+            <i class="bi bi-box-arrow-right"></i><span class="d-none d-md-inline ms-1">Salir</span>
+          </button>
+        </div>
+      </div>
+    </nav>
+
+    <main class="container py-4">
+      <ul class="nav nav-pills mb-4 gap-2 flex-wrap" id="main-tabs">
+        <li class="nav-item"><button class="nav-link active" data-view="mine" type="button"><i class="bi bi-folder2-open me-1"></i>Mis reportes</button></li>
+        <li class="nav-item"><button class="nav-link" data-view="new" type="button"><i class="bi bi-plus-circle me-1"></i>Nuevo reporte</button></li>
+        <li class="nav-item d-none" id="tab-admin"><button class="nav-link" data-view="admin" type="button"><i class="bi bi-shield-check me-1"></i>Panel del equipo</button></li>
+      </ul>
+
+      <!-- ---------- Mis reportes ---------- -->
+      <section data-view-panel="mine">
+        <div id="weekend-banner" class="alert d-none"></div>
+
+        <div class="card border-0 shadow-sm">
+          <div class="card-body">
+            <div class="row g-2 align-items-end mb-3">
+              <div class="col-sm-4 col-md-3">
+                <label class="form-label small text-muted mb-1" for="mine-weekend">Fin de semana</label>
+                <input id="mine-weekend" type="date" class="form-control">
+              </div>
+              <div class="col-sm-4 col-md-3">
+                <label class="form-label small text-muted mb-1" for="mine-status">Estado</label>
+                <select id="mine-status" class="form-select">
+                  <option value="">Todos</option>
+                  <option value="enviado">Pendiente</option>
+                  <option value="aprobado">Aprobado</option>
+                  <option value="rechazado">Rechazado</option>
+                </select>
+              </div>
+              <div class="col-sm-4 col-md-2">
+                <button id="mine-clear" class="btn btn-outline-secondary w-100" type="button">Limpiar</button>
+              </div>
+              <div class="col-md-4 text-md-end">
+                <button class="btn btn-primary" type="button" data-goto="new"><i class="bi bi-plus-lg me-1"></i>Nuevo reporte</button>
+              </div>
+            </div>
+
+            <div class="table-responsive">
+              <table class="table table-hover align-middle mb-0">
+                <thead class="table-light">
+                  <tr><th>Fin de semana</th><th>Reporte</th><th class="text-center">Evidencias</th><th>Estado</th><th></th></tr>
+                </thead>
+                <tbody id="mine-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------- Nuevo reporte ---------- -->
+      <section data-view-panel="new" class="d-none">
+        <div class="row justify-content-center">
+          <div class="col-lg-8">
+            <div class="card border-0 shadow-sm">
+              <div class="card-body p-4">
+                <h4 class="fw-bold mb-1">Nuevo reporte</h4>
+                <p class="text-muted">Describe lo que hiciste y adjunta las evidencias de tu trabajo.</p>
+
+                <form id="form-new" novalidate>
+                  <div class="mb-3">
+                    <label class="form-label" for="new-weekend">Fin de semana</label>
+                    <input id="new-weekend" type="date" class="form-control" required>
+                    <div class="form-text" id="new-weekend-hint"></div>
+                  </div>
+                  <div class="mb-3">
+                    <label class="form-label" for="new-title">Título</label>
+                    <input id="new-title" type="text" class="form-control" maxlength="120" placeholder="Ej: Revisión de aulas y soporte técnico" required>
+                  </div>
+                  <div class="mb-3">
+                    <label class="form-label" for="new-desc">Descripción de lo realizado</label>
+                    <textarea id="new-desc" class="form-control" rows="5" placeholder="Actividades, tiempos, novedades…"></textarea>
+                  </div>
+                  <div class="mb-3">
+                    <label class="form-label" for="new-files">Evidencias</label>
+                    <input id="new-files" type="file" class="form-control" multiple
+                           accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip">
+                    <div class="form-text">Imágenes, PDF, Word, Excel… máximo 10 MB por archivo.</div>
+                    <ul id="new-files-list" class="list-unstyled small mt-2 mb-0"></ul>
+                  </div>
+                  <div class="d-flex gap-2 justify-content-end">
+                    <button type="button" class="btn btn-outline-secondary" data-goto="mine">Cancelar</button>
+                    <button id="btn-save" type="submit" class="btn btn-primary"><i class="bi bi-send me-1"></i>Enviar reporte</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------- Panel del equipo (admin) ---------- -->
+      <section data-view-panel="admin" class="d-none">
+        <div class="row g-3 mb-3" id="adm-stats"></div>
+
+        <div class="row g-3">
+          <div class="col-lg-9">
+            <div class="card border-0 shadow-sm">
+              <div class="card-body">
+                <div class="row g-2 align-items-end mb-3">
+                  <div class="col-sm-6 col-md-3">
+                    <label class="form-label small text-muted mb-1" for="adm-weekend">Fin de semana</label>
+                    <div class="input-group">
+                      <input id="adm-weekend" type="date" class="form-control">
+                      <button id="adm-all-weekends" class="btn btn-outline-secondary" type="button" title="Ver todos los fines de semana"><i class="bi bi-x-lg"></i></button>
+                    </div>
+                  </div>
+                  <div class="col-sm-6 col-md-3">
+                    <label class="form-label small text-muted mb-1" for="adm-member">Integrante</label>
+                    <select id="adm-member" class="form-select"><option value="">Todos</option></select>
+                  </div>
+                  <div class="col-sm-6 col-md-2">
+                    <label class="form-label small text-muted mb-1" for="adm-status">Estado</label>
+                    <select id="adm-status" class="form-select">
+                      <option value="">Todos</option>
+                      <option value="enviado">Pendiente</option>
+                      <option value="aprobado">Aprobado</option>
+                      <option value="rechazado">Rechazado</option>
+                    </select>
+                  </div>
+                  <div class="col-sm-6 col-md-4">
+                    <label class="form-label small text-muted mb-1" for="adm-search">Buscar</label>
+                    <input id="adm-search" type="search" class="form-control" placeholder="Título o descripción">
+                  </div>
+                </div>
+
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                  <span class="small text-muted" id="adm-count"></span>
+                  <button id="adm-export" class="btn btn-sm btn-outline-success" type="button"><i class="bi bi-filetype-csv me-1"></i>Exportar CSV</button>
+                </div>
+
+                <div class="table-responsive">
+                  <table class="table table-hover align-middle mb-0">
+                    <thead class="table-light">
+                      <tr><th>Fin de semana</th><th>Integrante</th><th>Reporte</th><th class="text-center">Evid.</th><th>Estado</th><th></th></tr>
+                    </thead>
+                    <tbody id="adm-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="col-lg-3">
+            <div class="card border-0 shadow-sm">
+              <div class="card-body">
+                <h6 class="fw-bold"><i class="bi bi-person-exclamation me-1"></i>Sin entrega</h6>
+                <div id="adm-missing" class="small"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ===================== MODAL DETALLE ===================== -->
+  <div class="modal fade" id="modal-report" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+      <div class="modal-content" id="modal-report-content"></div>
+    </div>
+  </div>
+
+  <div class="toast-container position-fixed bottom-0 end-0 p-3" id="toasts"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="js/app.js"></script>
+  <script src="js/config.js"></script>
+</body>
+</html>

@@ -1,0 +1,123 @@
+/* ===== Tema: Bootstrap + ajustes propios ===== */
+:root {
+  --brand: #4f46e5;
+  --brand-dark: #3730a3;
+  --brand-2: #0ea5e9;
+  --surface: #f4f6fb;
+}
+
+body {
+  background: var(--surface);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* Botones y pills con el color de marca */
+.btn-primary {
+  --bs-btn-bg: var(--brand);
+  --bs-btn-border-color: var(--brand);
+  --bs-btn-hover-bg: #4338ca;
+  --bs-btn-hover-border-color: #4338ca;
+  --bs-btn-active-bg: var(--brand-dark);
+  --bs-btn-active-border-color: var(--brand-dark);
+  --bs-btn-disabled-bg: var(--brand);
+  --bs-btn-disabled-border-color: var(--brand);
+}
+.btn-outline-primary {
+  --bs-btn-color: var(--brand);
+  --bs-btn-border-color: var(--brand);
+  --bs-btn-hover-bg: var(--brand);
+  --bs-btn-hover-border-color: var(--brand);
+  --bs-btn-active-bg: var(--brand-dark);
+  --bs-btn-active-border-color: var(--brand-dark);
+}
+.nav-pills {
+  --bs-nav-pills-link-active-bg: var(--brand);
+}
+.nav-pills .nav-link {
+  color: #475069;
+  background: #fff;
+  border: 1px solid #e3e7f1;
+  border-radius: 999px;
+  padding: .45rem 1rem;
+}
+.nav-pills .nav-link.active { color: #fff; border-color: var(--brand); }
+.nav-tabs .nav-link { color: #6b7390; }
+.nav-tabs .nav-link.active { color: var(--brand); font-weight: 600; }
+.form-control:focus, .form-select:focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 .2rem rgba(79, 70, 229, .15);
+}
+
+/* ===== Login ===== */
+.auth-wrap {
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 15% 20%, rgba(14, 165, 233, .35), transparent 45%),
+    radial-gradient(circle at 85% 80%, rgba(168, 85, 247, .30), transparent 45%),
+    linear-gradient(135deg, #312e81 0%, #4f46e5 55%, #0ea5e9 130%);
+}
+.auth-card { border-radius: 1.25rem; }
+.brand-mark {
+  width: 64px; height: 64px; border-radius: 18px;
+  display: grid; place-items: center; font-size: 2rem;
+  background: rgba(255, 255, 255, .18);
+  border: 1px solid rgba(255, 255, 255, .3);
+  backdrop-filter: blur(4px);
+}
+.brand-mark-sm {
+  width: 48px; height: 48px; font-size: 1.5rem; margin: 0 auto;
+  background: var(--brand); color: #fff; border: 0;
+}
+
+/* ===== Barra superior ===== */
+.app-navbar {
+  background: linear-gradient(90deg, #312e81, var(--brand));
+  box-shadow: 0 2px 12px rgba(49, 46, 129, .25);
+}
+
+/* ===== Tablas ===== */
+.table > :not(caption) > * > * { padding: .8rem .75rem; }
+tr.clickable { cursor: pointer; }
+.empty-state { padding: 3rem 1rem; color: #8a92ac; text-align: center; }
+.empty-state i { font-size: 2.5rem; display: block; margin-bottom: .5rem; opacity: .6; }
+
+/* ===== Tarjetas de estadísticas ===== */
+.stat-tile {
+  background: #fff;
+  border-radius: 1rem;
+  padding: 1rem 1.25rem;
+  box-shadow: 0 1px 3px rgba(20, 24, 50, .08);
+  border-left: 5px solid var(--tile, var(--brand));
+}
+.stat-tile .stat-num { font-size: 1.9rem; font-weight: 700; line-height: 1.1; }
+.stat-tile .stat-label { color: #6b7390; font-size: .85rem; }
+
+/* ===== Evidencias ===== */
+.evidence-card {
+  background: #fff;
+  border: 1px solid #e3e7f1;
+  border-radius: .75rem;
+  overflow: hidden;
+  height: 100%;
+}
+.evidence-thumb {
+  display: grid; place-items: center;
+  height: 120px; background: #eef1f8; color: #6b7390;
+  font-size: 2.4rem; text-decoration: none;
+}
+.evidence-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.evidence-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+  padding: .45rem .6rem; font-size: .8rem;
+}
+.evidence-meta span { min-width: 0; }
+
+.pre-wrap { white-space: pre-wrap; word-break: break-word; }
+
+.modal-content { border: 0; border-radius: 1rem; }
+.modal-header { border-bottom: 1px solid #eef0f6; }
+.modal-footer { border-top: 1px solid #eef0f6; }
+
+@media (max-width: 575.98px) {
+  .stat-tile .stat-num { font-size: 1.5rem; }
+}

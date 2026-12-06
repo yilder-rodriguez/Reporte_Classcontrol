@@ -1,0 +1,675 @@
+'use strict';
+
+/* =====================================================
+   Reportes ClassControl - lógica del frontend
+   Supabase: Auth + Postgres (RLS) + Storage
+   ===================================================== */
+
+const BUCKET = 'evidencias';
+const MAX_FILE_MB = 10;
+
+let sb = null; // cliente de Supabase (se crea en boot)
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+const state = {
+  user: null,
+  profile: null,
+  mine: [],      // reportes propios
+  all: [],       // todos los reportes (solo admin)
+  members: []    // perfiles (solo admin)
+};
+
+const STATUS = {
+  enviado:   { label: 'Pendiente', cls: 'text-bg-warning' },
+  aprobado:  { label: 'Aprobado',  cls: 'text-bg-success' },
+  rechazado: { label: 'Rechazado', cls: 'text-bg-danger' }
+};
+
+/* ---------- Utilidades ---------- */
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const isAdmin = () => state.profile?.role === 'admin';
+const statusBadge = s => {
+  const m = STATUS[s] || STATUS.enviado;
+  return `<span class="badge ${m.cls}">${m.label}</span>`;
+};
+const evCount = r => r.evidences?.[0]?.count ?? 0;
+const memberName = id => state.members.find(m => m.id === id)?.full_name || 'Desconocido';
+
+const pad = n => String(n).padStart(2, '0');
+const toISO = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseISO = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+
+// Sábado "de ese fin de semana": sábado -> el mismo; domingo -> el día anterior;
+// entre semana -> el sábado más reciente.
+function weekendSaturday(d) {
+  const r = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const day = r.getDay(); // 0=dom ... 6=sáb
+  r.setDate(r.getDate() - (day === 6 ? 0 : day + 1));
+  return r;
+}
+const snapISO = iso => toISO(weekendSaturday(parseISO(iso)));
+const currentWeekendISO = () => toISO(weekendSaturday(new Date()));
+
+const fmt = (d, o) => new Intl.DateTimeFormat('es-CO', o).format(d);
+function weekendLabel(iso) {
+  const sat = parseISO(iso);
+  const sun = new Date(sat); sun.setDate(sun.getDate() + 1);
+  const o = { weekday: 'short', day: 'numeric', month: 'short' };
+  return `${fmt(sat, o)} – ${fmt(sun, o)} ${sat.getFullYear()}`;
+}
+
+function toast(msg, type = 'success') {
+  const el = document.createElement('div');
+  el.className = `toast align-items-center text-bg-${type} border-0`;
+  el.setAttribute('role', 'alert');
+  el.innerHTML = `<div class="d-flex"><div class="toast-body">${esc(msg)}</div>
+    <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button></div>`;
+  $('#toasts').appendChild(el);
+  el.addEventListener('hidden.bs.toast', () => el.remove());
+  new bootstrap.Toast(el, { delay: 5000 }).show();
+}
+
+function fail(err, ctx) {
+  console.error(ctx, err);
+  toast(`${ctx}: ${err?.message || err}`, 'danger');
+}
+
+function setBusy(btn, busy, text) {
+  if (busy) {
+    btn.dataset.label = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>${esc(text || 'Procesando…')}`;
+  } else {
+    btn.disabled = false;
+    if (btn.dataset.label) btn.innerHTML = btn.dataset.label;
+  }
+}
+
+const safeName = n => n.normalize('NFD').replace(/[̀-ͯ]/g, '')
+  .replace(/[^a-zA-Z0-9._-]+/g, '_');
+
+function validateFiles(files) {
+  for (const f of files) {
+    if (f.size > MAX_FILE_MB * 1024 * 1024) return `"${f.name}" supera ${MAX_FILE_MB} MB.`;
+  }
+  return null;
+}
+
+function authError(msg) {
+  const map = {
+    'Invalid login credentials': 'Correo o contraseña incorrectos.',
+    'Email not confirmed': 'Debes confirmar tu correo antes de ingresar.',
+    'User already registered': 'Ese correo ya está registrado.'
+  };
+  return map[msg] || msg;
+}
+
+function showAuthMsg(text, type = 'danger') {
+  const box = $('#auth-msg');
+  box.className = `alert alert-${type}`;
+  box.textContent = text;
+}
+
+/* ---------- Arranque y sesión ---------- */
+const configured = () =>
+  typeof CONFIG !== 'undefined' &&
+  CONFIG.SUPABASE_URL && !CONFIG.SUPABASE_URL.includes('TU-PROYECTO') &&
+  CONFIG.SUPABASE_ANON_KEY && !CONFIG.SUPABASE_ANON_KEY.includes('TU-ANON');
+
+async function boot() {
+  if (!configured()) {
+    $('#config-warning').classList.remove('d-none');
+    return;
+  }
+  sb = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY);
+  bindEvents();
+
+  const { data: { session } } = await sb.auth.getSession();
+  await handleSession(session);
+
+  // setTimeout evita bloqueos al llamar a Supabase dentro del callback
+  sb.auth.onAuthStateChange((event, s) => {
+    if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') setTimeout(() => handleSession(s), 0);
+  });
+}
+
+async function handleSession(session) {
+  if (!session) {
+    state.user = null; state.profile = null;
+    $('#app-view').classList.add('d-none');
+    $('#auth-view').classList.remove('d-none');
+    return;
+  }
+  if (state.user?.id === session.user.id && state.profile) return; // ya cargado
+
+  state.user = session.user;
+  const { data, error } = await sb.from('profiles').select('*').eq('id', session.user.id).single();
+  if (error || !data) {
+    showAuthMsg('No se encontró tu perfil. Verifica que ejecutaste supabase/schema.sql.');
+    $('#auth-view').classList.remove('d-none');
+    await sb.auth.signOut();
+    return;
+  }
+  state.profile = data;
+  await enterApp();
+}
+
+async function enterApp() {
+  $('#auth-view').classList.add('d-none');
+  $('#app-view').classList.remove('d-none');
+  $('#nav-name').textContent = state.profile.full_name;
+  $('#nav-role').textContent = isAdmin() ? 'Administrador' : 'Integrante';
+  $('#tab-admin').classList.toggle('d-none', !isAdmin());
+
+  initNewForm();
+  $('#adm-weekend').value = currentWeekendISO();
+  await refreshAll();
+  showView('mine');
+}
+
+/* ---------- Navegación ---------- */
+function showView(name) {
+  $$('[data-view-panel]').forEach(p => p.classList.toggle('d-none', p.dataset.viewPanel !== name));
+  $$('#main-tabs .nav-link').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  window.scrollTo({ top: 0 });
+}
+
+/* ---------- Carga de datos ---------- */
+async function refreshAll() {
+  try {
+    await loadMine();
+    if (isAdmin()) await loadAdminData();
+    renderMine();
+    if (isAdmin()) renderAdmin();
+  } catch (err) {
+    fail(err, 'No se pudieron cargar los datos');
+  }
+}
+
+async function loadMine() {
+  const { data, error } = await sb.from('reports')
+    .select('*, evidences(count)')
+    .eq('user_id', state.user.id)
+    .order('weekend', { ascending: false })
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  state.mine = data || [];
+}
+
+async function loadAdminData() {
+  const [reps, mems] = await Promise.all([
+    sb.from('reports').select('*, evidences(count)')
+      .order('weekend', { ascending: false })
+      .order('created_at', { ascending: false }),
+    sb.from('profiles').select('*').order('full_name')
+  ]);
+  if (reps.error) throw reps.error;
+  if (mems.error) throw mems.error;
+  state.all = reps.data || [];
+  state.members = mems.data || [];
+
+  const sel = $('#adm-member');
+  const current = sel.value;
+  sel.innerHTML = '<option value="">Todos</option>' +
+    state.members.map(m => `<option value="${esc(m.id)}">${esc(m.full_name)}</option>`).join('');
+  sel.value = current;
+}
+
+/* ---------- Mis reportes ---------- */
+function renderBanner() {
+  const iso = currentWeekendISO();
+  const done = state.mine.some(r => r.weekend === iso);
+  const box = $('#weekend-banner');
+  box.className = `alert ${done ? 'alert-success' : 'alert-warning'} d-flex align-items-center gap-2`;
+  box.innerHTML = done
+    ? `<i class="bi bi-check-circle-fill"></i><span>Ya entregaste tu reporte del fin de semana <strong>${esc(weekendLabel(iso))}</strong>.</span>`
+    : `<i class="bi bi-exclamation-triangle-fill"></i><span>Aún no has entregado tu reporte del fin de semana <strong>${esc(weekendLabel(iso))}</strong>. <a href="#" id="banner-new" class="alert-link">Crear reporte</a></span>`;
+}
+
+function emptyRow(cols, text) {
+  return `<tr><td colspan="${cols}"><div class="empty-state"><i class="bi bi-inbox"></i>${esc(text)}</div></td></tr>`;
+}
+
+function renderMine() {
+  renderBanner();
+  const wkVal = $('#mine-weekend').value;
+  const wk = wkVal ? snapISO(wkVal) : '';
+  const st = $('#mine-status').value;
+  const rows = state.mine.filter(r => (!wk || r.weekend === wk) && (!st || r.status === st));
+
+  $('#mine-body').innerHTML = rows.length ? rows.map(r => `
+    <tr class="clickable" data-id="${esc(r.id)}">
+      <td class="text-nowrap">${esc(weekendLabel(r.weekend))}</td>
+      <td><div class="fw-semibold">${esc(r.title)}</div></td>
+      <td class="text-center"><span class="badge rounded-pill text-bg-light border"><i class="bi bi-paperclip"></i> ${evCount(r)}</span></td>
+      <td>${statusBadge(r.status)}</td>
+      <td class="text-end"><button class="btn btn-sm btn-outline-primary" type="button">Ver</button></td>
+    </tr>`).join('') : emptyRow(5, 'No hay reportes para mostrar.');
+}
+
+/* ---------- Nuevo reporte ---------- */
+function updateWeekendHint() {
+  const v = $('#new-weekend').value;
+  $('#new-weekend-hint').textContent = v ? `Se registrará como: ${weekendLabel(snapISO(v))}` : '';
+}
+
+function initNewForm() {
+  $('#form-new').reset();
+  $('#new-weekend').value = currentWeekendISO();
+  $('#new-files-list').innerHTML = '';
+  updateWeekendHint();
+}
+
+async function uploadEvidences(reportId, files, onProgress) {
+  let ok = 0;
+  const failed = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    onProgress?.(i + 1, files.length);
+    const path = `${state.user.id}/${reportId}/${Date.now()}_${i}_${safeName(f.name)}`;
+    const up = await sb.storage.from(BUCKET).upload(path, f, { contentType: f.type || undefined, upsert: false });
+    if (up.error) { failed.push(`${f.name} (${up.error.message})`); continue; }
+    const ins = await sb.from('evidences').insert({
+      report_id: reportId, file_path: path, file_name: f.name, mime_type: f.type || null
+    });
+    if (ins.error) {
+      await sb.storage.from(BUCKET).remove([path]);
+      failed.push(`${f.name} (${ins.error.message})`);
+      continue;
+    }
+    ok++;
+  }
+  return { ok, failed };
+}
+
+async function submitNewReport(e) {
+  e.preventDefault();
+  const btn = $('#btn-save');
+  const weekendVal = $('#new-weekend').value;
+  const title = $('#new-title').value.trim();
+  const description = $('#new-desc').value.trim();
+  const files = [...$('#new-files').files];
+
+  if (!weekendVal) return toast('Elige el fin de semana.', 'warning');
+  if (!title) return toast('Escribe un título para el reporte.', 'warning');
+  if (!files.length) return toast('Adjunta al menos una evidencia.', 'warning');
+  const bad = validateFiles(files);
+  if (bad) return toast(bad, 'warning');
+
+  setBusy(btn, true, 'Guardando…');
+  try {
+    const { data: rep, error } = await sb.from('reports')
+      .insert({ weekend: snapISO(weekendVal), title, description: description || null })
+      .select().single();
+    if (error) throw error;
+
+    const res = await uploadEvidences(rep.id, files, (i, n) => {
+      btn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>Subiendo ${i}/${n}…`;
+    });
+    if (res.failed.length) toast(`Reporte guardado, pero fallaron ${res.failed.length} archivo(s): ${res.failed[0]}`, 'warning');
+    else toast('Reporte enviado correctamente.');
+
+    initNewForm();
+    await refreshAll();
+    showView('mine');
+  } catch (err) {
+    fail(err, 'No se pudo guardar el reporte');
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+/* ---------- Detalle de un reporte ---------- */
+const iconFor = ev => {
+  const n = (ev.file_name || '').toLowerCase();
+  if (n.endsWith('.pdf')) return 'bi-file-earmark-pdf';
+  if (/\.(docx?|txt)$/.test(n)) return 'bi-file-earmark-text';
+  if (/\.xlsx?$/.test(n)) return 'bi-file-earmark-spreadsheet';
+  if (/\.pptx?$/.test(n)) return 'bi-file-earmark-slides';
+  if (n.endsWith('.zip')) return 'bi-file-earmark-zip';
+  return 'bi-file-earmark';
+};
+
+function evidenceCard(ev, url, canDelete) {
+  const isImg = (ev.mime_type || '').startsWith('image/');
+  const thumb = isImg && url
+    ? `<img src="${esc(url)}" alt="${esc(ev.file_name)}" loading="lazy">`
+    : `<i class="bi ${iconFor(ev)}"></i>`;
+  const link = url
+    ? `<a class="evidence-thumb" href="${esc(url)}" target="_blank" rel="noopener">${thumb}</a>`
+    : `<div class="evidence-thumb">${thumb}</div>`;
+  const del = canDelete
+    ? `<button class="btn btn-link btn-sm text-danger p-0" type="button" data-del-evid="${esc(ev.id)}" data-path="${esc(ev.file_path)}" title="Quitar"><i class="bi bi-trash"></i></button>`
+    : '';
+  return `<div class="col-6 col-md-4"><div class="evidence-card">${link}
+    <div class="evidence-meta"><span class="text-truncate" title="${esc(ev.file_name)}">${esc(ev.file_name)}</span>${del}</div>
+  </div></div>`;
+}
+
+function findReport(id) {
+  return state.mine.find(r => r.id === id) || state.all.find(r => r.id === id);
+}
+
+async function openReport(id) {
+  const r = findReport(id);
+  if (!r) return;
+  const mine = r.user_id === state.user.id;
+  const canEdit = (mine && r.status !== 'aprobado') || isAdmin();
+  const author = mine ? state.profile.full_name : memberName(r.user_id);
+
+  const content = $('#modal-report-content');
+  content.innerHTML = `
+    <div class="modal-header">
+      <div>
+        <h5 class="modal-title fw-bold">${esc(r.title)}</h5>
+        <div class="text-muted small">${esc(author)} · ${esc(weekendLabel(r.weekend))}</div>
+      </div>
+      <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+    </div>
+    <div class="modal-body">
+      <div class="mb-3">${statusBadge(r.status)}</div>
+      ${r.description ? `<p class="pre-wrap">${esc(r.description)}</p>` : '<p class="text-muted fst-italic">Sin descripción.</p>'}
+      ${r.admin_comment ? `<div class="alert alert-secondary"><strong>Comentario del administrador:</strong><div class="pre-wrap">${esc(r.admin_comment)}</div></div>` : ''}
+
+      <h6 class="fw-bold mt-4">Evidencias</h6>
+      <div class="row g-3" id="evid-grid"><div class="col-12 text-muted">Cargando…</div></div>
+
+      ${mine && r.status !== 'aprobado' ? `
+        <div class="border rounded p-3 mt-4 bg-light">
+          <label class="form-label fw-semibold" for="add-files">Agregar más evidencias</label>
+          <div class="input-group">
+            <input id="add-files" type="file" class="form-control" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip">
+            <button id="btn-add-files" class="btn btn-primary" type="button"><i class="bi bi-upload me-1"></i>Subir</button>
+          </div>
+        </div>` : ''}
+
+      ${isAdmin() ? `
+        <div class="border rounded p-3 mt-4">
+          <h6 class="fw-bold">Revisión</h6>
+          <div class="btn-group w-100 mb-3" role="group">
+            <input type="radio" class="btn-check" name="rev-status" id="rev-ok" value="aprobado" ${r.status === 'aprobado' ? 'checked' : ''}>
+            <label class="btn btn-outline-success" for="rev-ok"><i class="bi bi-check-lg"></i> Aprobar</label>
+            <input type="radio" class="btn-check" name="rev-status" id="rev-pend" value="enviado" ${r.status === 'enviado' ? 'checked' : ''}>
+            <label class="btn btn-outline-warning" for="rev-pend">Pendiente</label>
+            <input type="radio" class="btn-check" name="rev-status" id="rev-no" value="rechazado" ${r.status === 'rechazado' ? 'checked' : ''}>
+            <label class="btn btn-outline-danger" for="rev-no"><i class="bi bi-x-lg"></i> Rechazar</label>
+          </div>
+          <textarea id="rev-comment" class="form-control mb-3" rows="3" placeholder="Comentario para el integrante (opcional)">${esc(r.admin_comment || '')}</textarea>
+          <button id="btn-review" class="btn btn-primary" type="button">Guardar revisión</button>
+        </div>` : ''}
+    </div>
+    <div class="modal-footer justify-content-between">
+      ${canEdit ? '<button id="btn-del-report" class="btn btn-outline-danger" type="button"><i class="bi bi-trash me-1"></i>Eliminar reporte</button>' : '<span></span>'}
+      <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
+    </div>`;
+
+  const modal = bootstrap.Modal.getOrCreateInstance($('#modal-report'));
+  modal.show();
+
+  renderEvidences(r, canEdit);
+
+  $('#btn-add-files')?.addEventListener('click', () => addEvidences(r));
+  $('#btn-review')?.addEventListener('click', () => reviewReport(r));
+  $('#btn-del-report')?.addEventListener('click', () => deleteReport(r));
+}
+
+async function renderEvidences(r, canEdit) {
+  const grid = $('#evid-grid');
+  try {
+    const { data: evs, error } = await sb.from('evidences').select('*')
+      .eq('report_id', r.id).order('created_at');
+    if (error) throw error;
+    if (!evs.length) { grid.innerHTML = '<div class="col-12 text-muted">Sin evidencias.</div>'; return; }
+
+    const signed = await sb.storage.from(BUCKET).createSignedUrls(evs.map(e => e.file_path), 3600);
+    const urls = {};
+    (signed.data || []).forEach(s => { if (s.signedUrl) urls[s.path] = s.signedUrl; });
+
+    grid.innerHTML = evs.map(ev => evidenceCard(ev, urls[ev.file_path], canEdit)).join('');
+    $$('[data-del-evid]', grid).forEach(b =>
+      b.addEventListener('click', () => deleteEvidence(r, b.dataset.delEvid, b.dataset.path, canEdit)));
+  } catch (err) {
+    grid.innerHTML = `<div class="col-12 text-danger">No se pudieron cargar las evidencias: ${esc(err.message)}</div>`;
+  }
+}
+
+async function addEvidences(r) {
+  const files = [...$('#add-files').files];
+  if (!files.length) return toast('Elige al menos un archivo.', 'warning');
+  const bad = validateFiles(files);
+  if (bad) return toast(bad, 'warning');
+
+  const btn = $('#btn-add-files');
+  setBusy(btn, true, 'Subiendo…');
+  try {
+    const res = await uploadEvidences(r.id, files);
+    if (res.failed.length) toast(`Fallaron ${res.failed.length} archivo(s): ${res.failed[0]}`, 'warning');
+    else toast('Evidencias agregadas.');
+    $('#add-files').value = '';
+    await refreshAll();
+    renderEvidences(r, true);
+  } catch (err) {
+    fail(err, 'No se pudieron subir los archivos');
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+async function deleteEvidence(r, evId, path, canEdit) {
+  if (!confirm('¿Quitar esta evidencia?')) return;
+  try {
+    await sb.storage.from(BUCKET).remove([path]);
+    const { error } = await sb.from('evidences').delete().eq('id', evId);
+    if (error) throw error;
+    toast('Evidencia eliminada.');
+    await refreshAll();
+    renderEvidences(r, canEdit);
+  } catch (err) {
+    fail(err, 'No se pudo eliminar la evidencia');
+  }
+}
+
+async function deleteReport(r) {
+  if (!confirm('¿Eliminar este reporte y todas sus evidencias? Esta acción no se puede deshacer.')) return;
+  try {
+    const { data: evs } = await sb.from('evidences').select('file_path').eq('report_id', r.id);
+    if (evs?.length) await sb.storage.from(BUCKET).remove(evs.map(e => e.file_path));
+    const { data, error } = await sb.from('reports').delete().eq('id', r.id).select();
+    if (error) throw error;
+    if (!data?.length) throw new Error('No tienes permiso para eliminar este reporte.');
+    bootstrap.Modal.getInstance($('#modal-report'))?.hide();
+    toast('Reporte eliminado.');
+    await refreshAll();
+  } catch (err) {
+    fail(err, 'No se pudo eliminar el reporte');
+  }
+}
+
+async function reviewReport(r) {
+  const status = $('input[name="rev-status"]:checked')?.value;
+  const comment = $('#rev-comment').value.trim();
+  if (!status) return toast('Elige un estado.', 'warning');
+  const btn = $('#btn-review');
+  setBusy(btn, true, 'Guardando…');
+  try {
+    const { error } = await sb.rpc('review_report', { p_id: r.id, p_status: status, p_comment: comment || null });
+    if (error) throw error;
+    toast('Revisión guardada.');
+    bootstrap.Modal.getInstance($('#modal-report'))?.hide();
+    await refreshAll();
+  } catch (err) {
+    fail(err, 'No se pudo guardar la revisión');
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+/* ---------- Panel del equipo (admin) ---------- */
+function adminFiltered() {
+  const wkVal = $('#adm-weekend').value;
+  const wk = wkVal ? snapISO(wkVal) : '';
+  const mem = $('#adm-member').value;
+  const st = $('#adm-status').value;
+  const q = $('#adm-search').value.trim().toLowerCase();
+  return state.all.filter(r =>
+    (!wk || r.weekend === wk) &&
+    (!mem || r.user_id === mem) &&
+    (!st || r.status === st) &&
+    (!q || `${r.title} ${r.description || ''}`.toLowerCase().includes(q)));
+}
+
+function statTile(label, num, color) {
+  return `<div class="col-6 col-md-3"><div class="stat-tile" style="--tile:${color}">
+    <div class="stat-num">${num}</div><div class="stat-label">${label}</div></div></div>`;
+}
+
+function renderAdmin() {
+  const rows = adminFiltered();
+  const count = s => rows.filter(r => r.status === s).length;
+
+  $('#adm-stats').innerHTML =
+    statTile('Reportes', rows.length, '#4f46e5') +
+    statTile('Pendientes', count('enviado'), '#f59e0b') +
+    statTile('Aprobados', count('aprobado'), '#22c55e') +
+    statTile('Rechazados', count('rechazado'), '#ef4444');
+
+  $('#adm-count').textContent = `${rows.length} reporte(s)`;
+  $('#adm-body').innerHTML = rows.length ? rows.map(r => `
+    <tr class="clickable" data-id="${esc(r.id)}">
+      <td class="text-nowrap">${esc(weekendLabel(r.weekend))}</td>
+      <td class="text-nowrap">${esc(memberName(r.user_id))}</td>
+      <td><div class="fw-semibold">${esc(r.title)}</div></td>
+      <td class="text-center"><span class="badge rounded-pill text-bg-light border"><i class="bi bi-paperclip"></i> ${evCount(r)}</span></td>
+      <td>${statusBadge(r.status)}</td>
+      <td class="text-end"><button class="btn btn-sm btn-outline-primary" type="button">Revisar</button></td>
+    </tr>`).join('') : emptyRow(6, 'No hay reportes con esos filtros.');
+
+  renderMissing();
+}
+
+function renderMissing() {
+  const box = $('#adm-missing');
+  const wkVal = $('#adm-weekend').value;
+  if (!wkVal) {
+    box.innerHTML = '<span class="text-muted">Elige un fin de semana para ver quién no ha entregado.</span>';
+    return;
+  }
+  const wk = snapISO(wkVal);
+  const delivered = new Set(state.all.filter(r => r.weekend === wk).map(r => r.user_id));
+  const missing = state.members.filter(m => m.role !== 'admin' && !delivered.has(m.id));
+  box.innerHTML = missing.length
+    ? `<div class="text-muted mb-2">${esc(weekendLabel(wk))}</div>` +
+      missing.map(m => `<div class="d-flex align-items-center gap-2 mb-1"><i class="bi bi-circle-fill text-danger" style="font-size:.5rem"></i>${esc(m.full_name)}</div>`).join('')
+    : '<span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>Todos entregaron.</span>';
+}
+
+function csvCell(v) {
+  let s = String(v ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // evita inyección de fórmulas en Excel
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+function exportCSV() {
+  const rows = adminFiltered();
+  if (!rows.length) return toast('No hay datos para exportar.', 'warning');
+  const head = ['Fin de semana (sábado)', 'Integrante', 'Título', 'Descripción', 'Estado', 'Comentario admin', 'Evidencias', 'Enviado'];
+  const lines = [head.map(csvCell).join(',')];
+  rows.forEach(r => lines.push([
+    r.weekend, memberName(r.user_id), r.title, r.description || '',
+    (STATUS[r.status] || STATUS.enviado).label, r.admin_comment || '', evCount(r),
+    new Date(r.created_at).toLocaleString('es-CO')
+  ].map(csvCell).join(',')));
+
+  const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `reportes_${$('#adm-weekend').value || 'todos'}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(a.href);
+}
+
+/* ---------- Eventos ---------- */
+function bindEvents() {
+  // Login
+  $('#form-login').addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = e.submitter || $('button[type=submit]', e.target);
+    setBusy(btn, true, 'Ingresando…');
+    const { error } = await sb.auth.signInWithPassword({
+      email: $('#login-email').value.trim(),
+      password: $('#login-pass').value
+    });
+    setBusy(btn, false);
+    if (error) showAuthMsg(authError(error.message));
+  });
+
+  // Registro
+  $('#form-register').addEventListener('submit', async e => {
+    e.preventDefault();
+    const name = $('#reg-name').value.trim();
+    const pass = $('#reg-pass').value;
+    if (!name) return showAuthMsg('Escribe tu nombre completo.');
+    if (pass.length < 6) return showAuthMsg('La contraseña debe tener al menos 6 caracteres.');
+    const btn = e.submitter || $('button[type=submit]', e.target);
+    setBusy(btn, true, 'Creando cuenta…');
+    const { data, error } = await sb.auth.signUp({
+      email: $('#reg-email').value.trim(),
+      password: pass,
+      options: { data: { full_name: name } }
+    });
+    setBusy(btn, false);
+    if (error) return showAuthMsg(authError(error.message));
+    if (!data.session) showAuthMsg('Cuenta creada. Revisa tu correo para confirmarla y luego ingresa.', 'success');
+  });
+
+  $('#btn-logout').addEventListener('click', () => sb.auth.signOut());
+
+  // Navegación
+  $('#main-tabs').addEventListener('click', e => {
+    const b = e.target.closest('[data-view]');
+    if (b) showView(b.dataset.view);
+  });
+  document.addEventListener('click', e => {
+    const g = e.target.closest('[data-goto]');
+    if (g) showView(g.dataset.goto);
+    if (e.target.closest('#banner-new')) { e.preventDefault(); showView('new'); }
+  });
+
+  // Mis reportes
+  ['#mine-weekend', '#mine-status'].forEach(s => $(s).addEventListener('input', renderMine));
+  $('#mine-clear').addEventListener('click', () => {
+    $('#mine-weekend').value = ''; $('#mine-status').value = ''; renderMine();
+  });
+  $('#mine-body').addEventListener('click', e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (tr) openReport(tr.dataset.id);
+  });
+
+  // Nuevo reporte
+  $('#new-weekend').addEventListener('change', updateWeekendHint);
+  $('#new-files').addEventListener('change', e => {
+    $('#new-files-list').innerHTML = [...e.target.files].map(f => {
+      const big = f.size > MAX_FILE_MB * 1024 * 1024;
+      return `<li class="${big ? 'text-danger' : 'text-muted'}"><i class="bi bi-paperclip"></i> ${esc(f.name)} · ${(f.size / 1024 / 1024).toFixed(2)} MB${big ? ' (demasiado grande)' : ''}</li>`;
+    }).join('');
+  });
+  $('#form-new').addEventListener('submit', submitNewReport);
+
+  // Panel admin
+  ['#adm-weekend', '#adm-member', '#adm-status'].forEach(s => $(s).addEventListener('input', renderAdmin));
+  $('#adm-search').addEventListener('input', renderAdmin);
+  $('#adm-all-weekends').addEventListener('click', () => { $('#adm-weekend').value = ''; renderAdmin(); });
+  $('#adm-export').addEventListener('click', exportCSV);
+  $('#adm-body').addEventListener('click', e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (tr) openReport(tr.dataset.id);
+  });
+}
+
+document.addEventListener('DOMContentLoaded', boot);
