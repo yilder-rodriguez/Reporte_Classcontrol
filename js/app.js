@@ -294,7 +294,7 @@ async function loadAdminData() {
 function renderAdminUsers() {
   const body=$('#adm-users');
   if(!body)return;
-  const roleOptions = ['backend','frontend','documentor','member'];
+  const roleOptions = ['backend', 'frontend', 'documentor', 'gerente', 'member'];
   body.innerHTML=state.members.map(m=>{
     const active=m.is_active!==false, privileged=['admin','fullstack'].includes(m.role), self=m.id===state.user.id;
     const currentTeam = state.teamMemberships.find(x=>x.user_id===m.id)?.team_id || '';
