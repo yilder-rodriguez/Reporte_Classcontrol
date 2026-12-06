@@ -7,6 +7,6 @@
 //  NUNCA pegues aquí la service_role key.
 // =====================================================
 const CONFIG = {
-  SUPABASE_URL: 'https://TU-PROYECTO.supabase.co',
-  SUPABASE_ANON_KEY: 'TU-ANON-PUBLIC-KEY'
+  SUPABASE_URL: 'https://tntasmmhjhahohxmuvms.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_HTX1RyP54Oj7FPilZdKtHw_tyUqF65X'
 };
