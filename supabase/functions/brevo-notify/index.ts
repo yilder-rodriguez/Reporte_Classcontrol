@@ -28,6 +28,7 @@ serve(async (req) => {
     const { action, reportId, weekend, dueAt } = await req.json();
 
     if (action === 'report_submitted') {
+      if (profile?.role === 'gerente') return new Response('El rol gerente solo puede consultar y exportar reportes.', { status: 403, headers: cors });
       if (!reportId) return new Response('Falta reportId', { status: 400, headers: cors });
 
       const { data: report } = await db.from('reports').select('weekend,title,user_id').eq('id', reportId).single();
@@ -50,7 +51,7 @@ serve(async (req) => {
       if (!weekend) return new Response('Falta weekend', { status: 400, headers: cors });
 
       const [{ data: members }, { data: reports }] = await Promise.all([
-        db.from('profiles').select('id,full_name,role').not('role', 'in', '(fullstack,admin)'),
+        db.from('profiles').select('id,full_name,role').not('role', 'in', '(fullstack,admin,gerente)'),
         db.from('reports').select('user_id').eq('weekend', weekend)
       ]);
 
@@ -83,7 +84,7 @@ serve(async (req) => {
       if (!['fullstack', 'admin'].includes(profile?.role || '')) return new Response('Solo fullstack', { status: 403, headers: cors });
       if (!weekend || !dueAt) return new Response('Falta la fecha límite', { status: 400, headers: cors });
 
-      const { data: members } = await db.from('profiles').select('id,full_name').not('role', 'in', '(fullstack,admin)');
+      const { data: members } = await db.from('profiles').select('id,full_name').not('role', 'in', '(fullstack,admin,gerente)');
       const recipients = [];
 
       for (const member of members || []) {

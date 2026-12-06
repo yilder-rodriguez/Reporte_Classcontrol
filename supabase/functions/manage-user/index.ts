@@ -6,7 +6,7 @@ const cors = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
-const standardRoles = ['backend', 'frontend', 'documentor', 'member'];
+const standardRoles = ['backend', 'frontend', 'documentor', 'member', 'gerente'];
 const privilegedRoles = ['fullstack', 'admin'];
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: cors });
 

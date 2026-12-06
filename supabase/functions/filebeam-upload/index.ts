@@ -46,8 +46,9 @@ serve(async (req) => {
 
     const db = createClient(url, service);
     const { data: profile, error: profileError } = await db.from('profiles')
-      .select('is_active').eq('id', user.id).single();
+      .select('is_active,role').eq('id', user.id).single();
     if (profileError || !profile || !profile.is_active) return json({ error: 'La cuenta no está activa.' }, 403);
+    if (profile.role === 'gerente') return json({ error: 'El rol gerente solo puede consultar y exportar reportes.' }, 403);
 
     const form = await req.formData();
     const file = form.get('file');

@@ -34,6 +34,7 @@ Aplicación web para organizar los reportes semanales de ClassControl. Cada inte
 | **Frontend** | Las mismas funciones de integrante, con su rol visible en el sistema. |
 | **Documentador** | Las mismas funciones de integrante, con su rol visible en el sistema. |
 | **Fullstack** | Crear cuentas de los otros roles, configurar fechas límite, revisar reportes y prórrogas, consultar faltantes y exportar información. |
+| **Gerente de reportes** | Consultar los reportes del equipo, ver sus imágenes y exportar informes. No puede crear, editar ni borrar reportes o administrar el equipo. |
 
 Fullstack también puede crear equipos, cambiar el rol estándar y asignar integrantes a otro equipo. Cada reporte guarda una copia del rol y del equipo al momento de la entrega para que cambios posteriores no alteren informes anteriores.
 
@@ -121,7 +122,7 @@ supabase functions deploy manage-user
 supabase functions deploy filebeam-upload
 ```
 
-En proyectos ya instalados, ejecuta en el SQL Editor las migraciones `supabase/migrations/20261206_filebeam_images.sql` y `supabase/migrations/20261206_team_roles_reports.sql`. La primera aplica el máximo de 10 imágenes y guarda enlaces FileBeam; la segunda crea los equipos y conserva rol/equipo en cada reporte. En instalaciones nuevas, el esquema completo ya incluye los cambios.
+En proyectos ya instalados, ejecuta en el SQL Editor las migraciones `supabase/migrations/20261206_filebeam_images.sql`, `supabase/migrations/20261206_team_roles_reports.sql` y `supabase/migrations/20261206_report_manager.sql`. La última agrega el rol gerente y sus permisos de solo lectura. En instalaciones nuevas, el esquema completo ya incluye los cambios.
 
 Fullstack podrá crear cuentas cuando `create-user` esté desplegada. La función solo permite los roles backend, frontend y documentador; no permite crear otros administradores.
 

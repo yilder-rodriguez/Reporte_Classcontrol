@@ -8,7 +8,7 @@
 const BUCKET = 'evidencias';
 const MAX_FILE_MB = 10;
 const MAX_REPORT_IMAGES = 10;
-const roleLabels = { backend: 'Programador de backend', frontend: 'Programador de frontend', documentor: 'Documentador', fullstack: 'Programador fullstack', member: 'Integrante', admin: 'Administrador' };
+const roleLabels = { backend: 'Programador de backend', frontend: 'Programador de frontend', documentor: 'Documentador', fullstack: 'Programador fullstack', member: 'Integrante', admin: 'Administrador', gerente: 'Gerente de reportes' };
 
 let sb = null; // cliente de Supabase (se crea en boot)
 
@@ -37,6 +37,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
 
 const isAdmin = () => state.profile?.role === 'admin';
 const isFullstack = () => ['admin', 'fullstack'].includes(state.profile?.role);
+const isReportManager = () => state.profile?.role === 'gerente';
 const statusBadge = s => {
   const m = STATUS[s] || STATUS.enviado;
   return `<span class="badge ${m.cls}">${m.label}</span>`;
@@ -202,16 +203,25 @@ async function enterApp() {
   $('#app-view').classList.remove('d-none');
   $('#nav-name').textContent = state.profile.full_name;
   $('#nav-role').textContent = roleLabels[state.profile.role] || 'Integrante';
-  $('#tab-admin').classList.toggle('d-none', !isFullstack());
+  const canViewTeamReports = isFullstack() || isReportManager();
+  $('#tab-admin').classList.toggle('d-none', !canViewTeamReports);
+  $('#tab-admin button').textContent = isReportManager() ? 'Reportes del equipo' : 'Panel del equipo';
+  $('#admin-management').classList.toggle('d-none', isReportManager());
+  ['mine','new'].forEach(view => {
+    const tab = $(`#main-tabs [data-view="${view}"]`);
+    if (tab) tab.closest('li').classList.toggle('d-none', isReportManager());
+  });
 
   initNewForm();
-  $('#adm-weekend').value = currentWeekendISO();
+  $('#adm-weekend').value = isReportManager() ? '' : currentWeekendISO();
+  if (isReportManager()) $('#adm-export-period').value = 'all';
   await refreshAll();
-  showView('mine');
+  showView(isReportManager() ? 'admin' : 'mine');
 }
 
 /* ---------- Navegación ---------- */
 function showView(name) {
+  if (isReportManager() && name !== 'admin') return;
   $$('[data-view-panel]').forEach(p => p.classList.toggle('d-none', p.dataset.viewPanel !== name));
   $$('#main-tabs .nav-link').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   window.scrollTo({ top: 0 });
@@ -220,6 +230,11 @@ function showView(name) {
 /* ---------- Carga de datos ---------- */
 async function refreshAll() {
   try {
+    if (isReportManager()) {
+      await loadAdminData();
+      renderAdmin();
+      return;
+    }
     await loadMine();
     await loadSchedule();
     if (isFullstack()) await loadAdminData();
@@ -245,7 +260,9 @@ async function loadAdminData() {
     sb.from('reports').select('*, evidences(count)')
       .order('weekend', { ascending: false })
       .order('created_at', { ascending: false }),
-    sb.from('profiles').select('*').order('full_name'),
+    (isReportManager()
+      ? sb.from('report_people').select('id,full_name,role,is_active').order('full_name')
+      : sb.from('profiles').select('*').order('full_name')),
     sb.from('extension_requests').select('*').eq('status','pendiente').order('requested_at'),
     sb.from('teams').select('*').order('name'),
     sb.from('team_memberships').select('*').is('valid_to', null)
@@ -253,13 +270,17 @@ async function loadAdminData() {
   if (reps.error) throw reps.error;
   if (mems.error) throw mems.error;
   if (extensions.error) throw extensions.error;
-  if (teams.error) throw teams.error;
-  if (memberships.error) throw memberships.error;
+
+  // Reports and people should remain visible even if the optional team
+  // tables have not been installed in this Supabase project yet.
   state.all = reps.data || [];
   state.members = mems.data || [];
   state.extensions = extensions.data || [];
-  state.teams = teams.data || [];
-  state.teamMemberships = memberships.data || [];
+  state.teams = teams.error ? [] : (teams.data || []);
+  state.teamMemberships = memberships.error ? [] : (memberships.data || []);
+  if (teams.error || memberships.error) {
+    console.warn('La información de reportes cargó, pero no se pudieron cargar los equipos. Ejecuta la migración 20261206_team_roles_reports.sql en Supabase.', teams.error || memberships.error);
+  }
 
   const sel = $('#adm-member');
   const current = sel.value;
@@ -674,7 +695,7 @@ function renderAdmin() {
       <td><div class="fw-semibold">${esc(r.title)}</div></td>
       <td class="text-center"><span class="badge rounded-pill text-bg-light border"><i class="bi bi-paperclip"></i> ${evCount(r)}</span></td>
       <td>${statusBadge(r.status)}</td>
-      <td class="text-end"><button class="btn btn-sm btn-outline-primary" type="button">Revisar</button></td>
+      <td class="text-end"><button class="btn btn-sm btn-outline-primary" type="button">${isReportManager()?'Ver':'Revisar'}</button></td>
     </tr>`).join('') : emptyRow(6, 'No hay reportes con esos filtros.');
 
   renderMissing();
@@ -689,7 +710,7 @@ function renderMissing() {
   }
   const wk = snapISO(wkVal);
   const delivered = new Set(state.all.filter(r => r.weekend === wk).map(r => r.user_id));
-  const missing = state.members.filter(m => !['admin','fullstack'].includes(m.role) && !delivered.has(m.id));
+  const missing = state.members.filter(m => !['admin','fullstack','gerente'].includes(m.role) && !delivered.has(m.id));
   box.innerHTML = missing.length
     ? `<div class="text-muted mb-2">${esc(weekendLabel(wk))}</div>` +
       missing.map(m => `<div class="d-flex align-items-center gap-2 mb-1"><i class="bi bi-circle-fill text-danger" style="font-size:.5rem"></i>${esc(m.full_name)}</div>`).join('')
@@ -860,7 +881,7 @@ async function exportHTML(kind) {
     ).join('');
     return `<section><h2 class="team">${esc(team)}</h2>${rolesHtml}</section>`;
   }).join('');
-  const roster=state.members.filter(m=>m.is_active!==false&&!['admin','fullstack'].includes(m.role));
+  const roster=state.members.filter(m=>m.is_active!==false&&!['admin','fullstack','gerente'].includes(m.role));
   const periodRows=state.all.filter(r=>period==='all'||(period==='week'?r.weekend===snapISO($('#adm-weekend').value||currentWeekendISO()):r.weekend.slice(0,7)===($('#adm-weekend').value||currentWeekendISO()).slice(0,7)));
   const deliveredInPeriod=new Set(periodRows.map(r=>r.user_id));
   const noReport=roster.filter(m=>!deliveredInPeriod.has(m.id));

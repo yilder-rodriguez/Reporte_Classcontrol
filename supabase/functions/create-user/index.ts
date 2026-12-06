@@ -15,7 +15,7 @@ serve(async (req) => {
     if(!['fullstack','admin'].includes(profile?.role||'')||profile?.is_active===false)return new Response('Solo una cuenta fullstack activa puede crear usuarios',{status:403,headers:cors});
 
     const {fullName,email,password,role}=await req.json();
-    if(!fullName?.trim()||!email?.trim()||typeof password!=='string'||password.length<8||!['backend','frontend','documentor'].includes(role))
+    if(!fullName?.trim()||!email?.trim()||typeof password!=='string'||password.length<8||!['backend','frontend','documentor','gerente'].includes(role))
       return new Response('Revisa el nombre, correo, rol y contraseña (mínimo 8 caracteres).',{status:400,headers:cors});
     const {data:created,error:createError}=await db.auth.admin.createUser({
       email:email.trim(),password,email_confirm:true,
@@ -25,6 +25,13 @@ serve(async (req) => {
       if(/Database error saving new user|profiles_role_check|check constraint/i.test(createError.message))
         return Response.json({error:'La base de datos aún tiene la regla antigua de roles. Ejecuta supabase/migrations/20261206_user_accounts.sql en el SQL Editor y vuelve a intentar.'},{status:400,headers:cors});
       throw createError;
+    }
+    if(role==='gerente'){
+      const {error:roleError}=await db.from('profiles').update({role:'gerente'}).eq('id',created.user.id);
+      if(roleError){
+        await db.auth.admin.deleteUser(created.user.id);
+        throw roleError;
+      }
     }
     return Response.json({id:created.user.id,fullName:fullName.trim(),email:created.user.email,role},{headers:cors});
   } catch(error) {
