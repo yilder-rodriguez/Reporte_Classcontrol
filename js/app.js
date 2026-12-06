@@ -11,6 +11,9 @@ const MAX_REPORT_IMAGES = 10;
 const roleLabels = { backend: 'Programador de backend', frontend: 'Programador de frontend', documentor: 'Documentador', fullstack: 'Programador fullstack', member: 'Integrante', admin: 'Administrador', gerente: 'Gerente de reportes' };
 
 let sb = null; // cliente de Supabase (se crea en boot)
+let refreshTimer = null;
+let idleTimer = null;
+const SESSION_LOCK = 'classcontrol-active-session';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -173,6 +176,8 @@ async function boot() {
 
 async function handleSession(session) {
   if (!session) {
+    clearTimeout(idleTimer);
+    clearInterval(refreshTimer);
     state.user = null; state.profile = null;
     $('#app-view').classList.add('d-none');
     $('#auth-view').classList.remove('d-none');
@@ -199,6 +204,35 @@ async function handleSession(session) {
 }
 
 async function enterApp() {
+  const tabSession = sessionStorage.getItem(SESSION_LOCK) || crypto.randomUUID();
+  sessionStorage.setItem(SESSION_LOCK, tabSession);
+  localStorage.setItem(SESSION_LOCK, JSON.stringify({ userId: state.user.id, tabSession }));
+  const { error: registerError } = await sb.functions.invoke('user-session', { body: { action: 'register', sessionKey: tabSession } });
+  if (registerError) console.warn('No se pudo registrar la sesión exclusiva. Despliega user-session y ejecuta la migración active_user_sessions.', registerError);
+  if (!window.classControlSessionEventsBound) {
+    window.classControlSessionEventsBound = true;
+    window.addEventListener('storage', e => {
+      if (e.key !== SESSION_LOCK || !e.newValue || !state.user) return;
+      const active = JSON.parse(e.newValue);
+      if (active.userId === state.user.id && active.tabSession !== sessionStorage.getItem(SESSION_LOCK)) {
+        sb.auth.signOut(); toast('Se inició sesión con esta cuenta en otra pestaña.');
+      }
+    });
+    window.classControlResetIdle = () => {
+      clearTimeout(idleTimer);
+      if (state.user) idleTimer = setTimeout(async () => { await sb.auth.signOut(); toast('Sesión cerrada por un minuto de inactividad.', 'warning'); }, 60000);
+    };
+    ['pointerdown','pointermove','keydown','scroll','touchstart'].forEach(event => document.addEventListener(event, window.classControlResetIdle, { passive: true }));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) window.classControlResetIdle(); });
+  }
+  window.classControlResetIdle();
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(async () => {
+    if (!state.user || document.hidden) return;
+    const { data, error } = await sb.functions.invoke('user-session', { body: { action: 'check', sessionKey: tabSession } });
+    if (!error && data?.active === false) { toast('Tu cuenta inició sesión en otro dispositivo.'); await sb.auth.signOut(); return; }
+    await refreshAll();
+  }, 30000);
   $('#auth-view').classList.add('d-none');
   $('#app-view').classList.remove('d-none');
   $('#nav-name').textContent = state.profile.full_name;
@@ -263,7 +297,7 @@ async function loadAdminData() {
     (isReportManager()
       ? sb.from('report_people').select('id,full_name,role,is_active').order('full_name')
       : sb.from('profiles').select('*').order('full_name')),
-    sb.from('extension_requests').select('*').eq('status','pendiente').order('requested_at'),
+    sb.from('extension_requests').select('*').order('requested_at'),
     sb.from('teams').select('*').order('name'),
     sb.from('team_memberships').select('*').is('valid_to', null)
   ]);
@@ -713,11 +747,14 @@ function renderMissing() {
   }
   const wk = snapISO(wkVal);
   const delivered = new Set(state.all.filter(r => r.weekend === wk).map(r => r.user_id));
-  const missing = state.members.filter(m => !['admin','fullstack','gerente'].includes(m.role) && !delivered.has(m.id));
+  const requested = new Set((state.extensions || []).filter(x => x.weekend === wk).map(x => x.user_id));
+  const missing = state.members.filter(m => m.is_active !== false && !['admin','fullstack','gerente'].includes(m.role) && !delivered.has(m.id) && !requested.has(m.id));
   box.innerHTML = missing.length
     ? `<div class="text-muted mb-2">${esc(weekendLabel(wk))}</div>` +
-      missing.map(m => `<div class="d-flex align-items-center gap-2 mb-1"><i class="bi bi-circle-fill text-danger" style="font-size:.5rem"></i>${esc(m.full_name)}</div>`).join('')
-    : '<span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>Todos entregaron.</span>';
+      missing.map(m => `<div class="border-bottom py-2"><div class="d-flex align-items-center gap-2"><i class="bi bi-circle-fill text-danger" style="font-size:.5rem"></i><span>${esc(m.full_name)}</span></div><button class="btn btn-sm btn-outline-primary mt-1" data-request-permission="${esc(m.id)}" data-weekend="${esc(wk)}"><i class="bi bi-envelope me-1"></i>Solicitar evidencias o permiso</button></div>`).join('')
+    : (state.extensions || []).some(x => x.weekend === wk && x.status === 'pendiente')
+      ? '<span class="text-info"><i class="bi bi-hourglass-split me-1"></i>Los integrantes que faltaban ya solicitaron permiso; revisa las solicitudes.</span>'
+      : '<span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>Todos entregaron o ya solicitaron permiso.</span>';
 }
 
 function csvCell(v) {
@@ -814,7 +851,7 @@ async function saveSchedule() {
 }
 
 function renderAdminRequests() {
-  const exts=state.extensions||[];
+  const exts=(state.extensions||[]).filter(x=>x.status==='pendiente');
   $('#adm-extensions').innerHTML='<h6>Solicitudes de prórroga</h6>'+ (exts.length?exts.map(x=>`<div class="border rounded p-2 mb-2"><strong>${esc(memberName(x.user_id))}</strong> · ${esc(weekendLabel(x.weekend))}<p class="mb-1">${esc(x.reason)}</p><button class="btn btn-sm btn-outline-primary me-1" data-evidence="${esc(x.evidence_path)}">Ver foto</button><button class="btn btn-sm btn-success" data-extension="${esc(x.id)}">Aprobar un día</button><button class="btn btn-sm btn-outline-danger ms-1" data-extension="${esc(x.id)}" data-approve="false">Rechazar</button></div>`).join(''):'<p class="text-muted small">No hay solicitudes pendientes.</p>');
   $$('[data-extension]').forEach(b=>b.onclick=async()=>{const {error}=await sb.rpc('review_extension',{p_id:b.dataset.extension,p_approve:b.dataset.approve!=='false'});if(error)return fail(error,'No se pudo revisar');toast('Solicitud revisada.');await refreshAll();});
   $$('[data-evidence]').forEach(b=>b.onclick=async()=>{
@@ -988,6 +1025,7 @@ function bindEvents() {
   $('#btn-extension').addEventListener('click', requestExtension);
   $('#btn-schedule').addEventListener('click', saveSchedule);
   $('#btn-notify-missing').addEventListener('click', async()=>{const {error}=await sb.functions.invoke('brevo-notify',{body:{action:'missing_members',weekend:snapISO($('#schedule-weekend').value)}});if(error)return fail(error,'No se pudieron notificar los pendientes');toast('Avisos enviados a quienes faltan.');});
+  $('#adm-missing').addEventListener('click', async e=>{const button=e.target.closest('[data-request-permission]');if(!button)return;setBusy(button,true,'Enviando…');const {error}=await sb.functions.invoke('brevo-notify',{body:{action:'request_extension_invite',weekend:button.dataset.weekend,reportId:button.dataset.requestPermission}});if(error){setBusy(button,false);return fail(error,'No se pudo enviar el correo');}toast('Correo enviado al integrante.');});
   $('#adm-word').addEventListener('click', () => exportHTML('word'));
   $('#adm-ppt').addEventListener('click', () => exportHTML('ppt'));
   $('#schedule-weekend').value = currentWeekendISO();

@@ -31,7 +31,7 @@ serve(async (req) => {
       if (profile?.role === 'gerente') return new Response('El rol gerente solo puede consultar y exportar reportes.', { status: 403, headers: cors });
       if (!reportId) return new Response('Falta reportId', { status: 400, headers: cors });
 
-      const { data: report } = await db.from('reports').select('weekend,title,user_id').eq('id', reportId).single();
+      const { data: report } = await db.from('reports').select('weekend,title,user_id,created_at').eq('id', reportId).single();
       if (!report || report.user_id !== user.id) return new Response('Reporte no válido', { status: 403, headers: cors });
 
       const { data: admins } = await db.from('profiles').select('id,full_name').in('role', ['fullstack', 'admin']);
@@ -44,19 +44,21 @@ serve(async (req) => {
         }
       }
 
-      await sendMail(apiKey, fromEmail, fromName, recipients, `Reporte recibido: ${report.title}`, `${profile?.full_name || 'Un integrante'} entregó el reporte de la semana ${report.weekend}.`);
+      await sendMail(apiKey, fromEmail, fromName, recipients, `Reporte recibido: ${report.title}`, `<p style="margin:0 0 16px">Hola equipo fullstack,</p><p><strong>${escapeHtml(profile?.full_name || 'Un integrante')}</strong> entregó su reporte de la semana <strong>${report.weekend}</strong>.</p><p>Reporte: ${escapeHtml(report.title)}<br>Fecha y hora: ${new Date(report.created_at).toLocaleString('es-CO', { timeZone: 'America/Bogota' })}</p><p style="color:#64748b">ClassControl · Aviso automático</p>`);
 
     } else if (action === 'missing_members') {
       if (!['fullstack', 'admin'].includes(profile?.role || '')) return new Response('Solo fullstack', { status: 403, headers: cors });
       if (!weekend) return new Response('Falta weekend', { status: 400, headers: cors });
 
-      const [{ data: members }, { data: reports }] = await Promise.all([
-        db.from('profiles').select('id,full_name,role').not('role', 'in', '(fullstack,admin,gerente)'),
-        db.from('reports').select('user_id').eq('weekend', weekend)
+      const [{ data: members }, { data: reports }, { data: requests }] = await Promise.all([
+        db.from('profiles').select('id,full_name,role').eq('is_active', true).not('role', 'in', '(fullstack,admin,gerente)'),
+        db.from('reports').select('user_id').eq('weekend', weekend),
+        db.from('extension_requests').select('user_id').eq('weekend', weekend)
       ]);
 
       const delivered = new Set((reports || []).map(r => r.user_id));
-      const missing = (members || []).filter(m => !delivered.has(m.id));
+      const requested = new Set((requests || []).map(r => r.user_id));
+      const missing = (members || []).filter(m => !delivered.has(m.id) && !requested.has(m.id));
 
       const recipients = [];
       for (const member of missing) {
@@ -66,7 +68,7 @@ serve(async (req) => {
         }
       }
 
-      await sendMail(apiKey, fromEmail, fromName, recipients, `Reporte pendiente: semana ${weekend}`, `Aún no aparece tu reporte de la semana ${weekend}. Si tienes inconvenientes, comunícate directamente con el equipo fullstack.`);
+      await sendMail(apiKey, fromEmail, fromName, recipients, `¿Ya enviaste tu reporte? · Semana ${weekend}`, `<p>Hola,</p><p>Aún no aparece tu reporte de la semana <strong>${weekend}</strong>. Si ya lo enviaste, puedes ignorar este mensaje.</p><p>Si tienes una excusa válida, solicita al equipo fullstack permiso para subir el reporte y sus evidencias. Cuando registres una solicitud o entregues el reporte, dejarás de aparecer entre los pendientes de esta semana.</p><p style="color:#64748b">ClassControl · Aviso automático</p>`);
 
       const { data: admins } = await db.from('profiles').select('id,full_name').in('role', ['fullstack', 'admin']);
       const adminRecipients = [];
@@ -78,7 +80,7 @@ serve(async (req) => {
         }
       }
 
-      await sendMail(apiKey, fromEmail, fromName, adminRecipients, `Integrantes sin reporte: semana ${weekend}`, missing.length ? `Faltan: ${missing.map(m => m.full_name).join(', ')}.` : 'Todos los integrantes entregaron.');
+      await sendMail(apiKey, fromEmail, fromName, adminRecipients, `Estado de entregas · Semana ${weekend}`, `<p>Resumen de reportes de la semana <strong>${weekend}</strong>.</p><p>${missing.length ? `Pendientes: ${missing.map(m => escapeHtml(m.full_name)).join(', ')}.` : 'Todos entregaron o ya solicitaron permiso.'}</p><p style="color:#64748b">ClassControl · Aviso automático</p>`);
 
     } else if (action === 'deadline_reminder') {
       if (!['fullstack', 'admin'].includes(profile?.role || '')) return new Response('Solo fullstack', { status: 403, headers: cors });
@@ -94,7 +96,20 @@ serve(async (req) => {
         }
       }
 
-      await sendMail(apiKey, fromEmail, fromName, recipients, `Fecha límite de reporte: semana ${weekend}`, `Recuerda enviar tu reporte semanal antes del ${new Date(dueAt).toLocaleString('es-CO', { timeZone: 'America/Bogota' })}.`);
+      await sendMail(apiKey, fromEmail, fromName, recipients, `Fecha límite de reporte · Semana ${weekend}`, `<p>Hola,</p><p>La fecha límite para entregar el reporte de la semana <strong>${weekend}</strong> es el <strong>${new Date(dueAt).toLocaleString('es-CO', { timeZone: 'America/Bogota' })}</strong>.</p><p>Envía tu reporte y adjunta las evidencias antes de esa fecha. Si tienes una excusa válida, comunícate con fullstack para solicitar permiso.</p><p style="color:#64748b">ClassControl · Aviso automático</p>`);
+
+    } else if (action === 'request_extension_invite') {
+      if (!['fullstack', 'admin'].includes(profile?.role || '')) return new Response('Solo fullstack', { status: 403, headers: cors });
+      if (!weekend || !reportId) return new Response('Falta integrante o semana', { status: 400, headers: cors });
+      const [{ data: member }, { data: reports }, { data: request }] = await Promise.all([
+        db.from('profiles').select('id,full_name').eq('id', reportId).single(),
+        db.from('reports').select('id').eq('weekend', weekend).eq('user_id', reportId),
+        db.from('extension_requests').select('id').eq('weekend', weekend).eq('user_id', reportId).limit(1).maybeSingle()
+      ]);
+      if (!member || reports?.length || request) return new Response('Ya entregó o ya solicitó permiso', { status: 409, headers: cors });
+      const { data: account } = await db.auth.admin.getUserById(member.id);
+      if (!account.user?.email) return new Response('El integrante no tiene correo registrado', { status: 404, headers: cors });
+      await sendMail(apiKey, fromEmail, fromName, [{ email: account.user.email, name: member.full_name }], `¿Necesitas permiso para entregar? · Semana ${weekend}`, `<p>Hola ${escapeHtml(member.full_name)},</p><p>Aún no aparece tu reporte de la semana <strong>${weekend}</strong>. Si tienes una excusa válida, envía una solicitud de prórroga desde ClassControl y adjunta tus evidencias para que fullstack la revise.</p><p>Al registrar tu solicitud dejarás de aparecer en los avisos de pendientes de esta semana. Cuando entregues el reporte también dejarás de recibirlos.</p><p style="color:#64748b">ClassControl · Aviso automático</p>`);
 
     } else {
       return new Response('Acción no válida', { status: 400, headers: cors });
@@ -107,7 +122,7 @@ serve(async (req) => {
   }
 });
 
-async function sendMail(apiKey: string, sender: string, senderName: string, to: Array<{ email: string; name: string }>, subject: string, text: string) {
+async function sendMail(apiKey: string, sender: string, senderName: string, to: Array<{ email: string; name: string }>, subject: string, html: string) {
   if (!to.length) return;
 
   const response = await fetch('https://api.brevo.com/v3/smtp/email', {
@@ -121,11 +136,16 @@ async function sendMail(apiKey: string, sender: string, senderName: string, to: 
       sender: { email: sender, name: senderName },
       to,
       subject,
-      textContent: text
+      htmlContent: `<div style="font-family:Arial,sans-serif;color:#172033;line-height:1.65;max-width:600px;margin:auto;padding:28px"><div style="background:#283593;color:white;padding:18px 22px;border-radius:12px 12px 0 0;font-size:20px;font-weight:bold">Reportes ClassControl</div><div style="border:1px solid #e2e8f0;border-top:0;padding:24px;border-radius:0 0 12px 12px">${html}</div></div>`,
+      textContent: html.replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&')
     })
   });
 
   if (!response.ok) {
     throw new Error(`Brevo respondió ${response.status}: ${await response.text()}`);
   }
+}
+
+function escapeHtml(value: unknown) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 }

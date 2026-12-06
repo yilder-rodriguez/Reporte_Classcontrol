@@ -143,7 +143,11 @@ Verifica en Brevo el correo remitente que usarás. Después, agrega los secretos
 
 Supabase proporciona `SUPABASE_URL` y `SUPABASE_ANON_KEY` a las funciones. Si tu configuración no los proporciona, agrégalos también como secretos. **Nunca guardes la clave de servicio ni la clave de Brevo en `js/config.js` o en el frontend.**
 
-Los correos se envían cuando fullstack fija una fecha límite, cuando alguien entrega un reporte y cuando fullstack pulsa **Avisar** para la semana seleccionada. Para que los avisos funcionen, la función `brevo-notify` debe estar desplegada y Brevo debe tener un remitente válido.
+Los correos tienen una plantilla HTML de ClassControl. Se avisa al equipo fullstack cuando alguien entrega (con fecha y hora), a los integrantes cuando se fija la fecha límite y a quienes aún no entregan cuando fullstack pulsa **Avisar**. Los integrantes que ya entregaron o registraron una solicitud de prórroga se excluyen de esos avisos. En **Sin entrega**, fullstack puede enviar un correo individual invitando a solicitar permiso y adjuntar evidencias.
+
+Para habilitar una sola sesión activa por cuenta, ejecuta `supabase/migrations/20261206_active_user_sessions.sql` en el SQL Editor y despliega la Edge Function `user-session`. La app revisa la sesión activa cada 30 segundos, actualiza el panel automáticamente y cierra la sesión después de un minuto sin actividad. Si la migración o la función no se despliegan, el control entre dispositivos no queda activo.
+
+Para que los correos funcionen, `brevo-notify` debe estar desplegada y Brevo debe tener un remitente válido.
 
 ## Seguridad y notas
 
