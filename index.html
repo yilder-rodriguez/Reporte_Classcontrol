@@ -77,6 +77,10 @@
                       <label class="form-label" for="reg-email">Correo</label>
                       <input id="reg-email" type="email" class="form-control form-control-lg" autocomplete="email" required>
                     </div>
+                    <div class="mb-3">
+                      <label class="form-label" for="reg-role">Rol del equipo</label>
+                      <select id="reg-role" class="form-select form-select-lg"><option value="backend">Programador de backend</option><option value="frontend">Programador de frontend</option><option value="documentor" selected>Documentador</option></select>
+                    </div>
                     <div class="mb-4">
                       <label class="form-label" for="reg-pass">Contraseña</label>
                       <input id="reg-pass" type="password" class="form-control form-control-lg" minlength="6" autocomplete="new-password" required>
@@ -122,6 +126,12 @@
       <!-- ---------- Mis reportes ---------- -->
       <section data-view-panel="mine">
         <div id="weekend-banner" class="alert d-none"></div>
+        <div id="deadline-countdown" class="alert alert-info d-none"></div>
+        <div id="extension-box" class="card border-0 shadow-sm mb-3 d-none"><div class="card-body"><h5>Solicitar un día para entregar</h5><p class="text-muted small">Adjunta una foto de evidencia y explica el motivo. Fullstack revisará tu solicitud.</p><div class="row g-2"><div class="col-md-4"><input id="extension-photo" type="file" accept="image/*" class="form-control"></div><div class="col-md-6"><textarea id="extension-reason" class="form-control" rows="2" maxlength="3000" placeholder="Explica por qué no alcanzaste a entregar"></textarea></div><div class="col-md-2"><button id="btn-extension" class="btn btn-outline-primary w-100">Solicitar</button></div></div></div></div>
+        <div class="card border-0 shadow-sm mb-3"><div class="card-body">
+          <h5 class="fw-bold">¿Necesitas apoyo?</h5><div class="input-group"><textarea id="support-message" class="form-control" rows="2" maxlength="3000" placeholder="Cuéntale al equipo fullstack qué apoyo necesitas"></textarea><button id="btn-support" class="btn btn-outline-primary" type="button">Enviar mensaje</button></div>
+          <div class="small text-muted mt-2" id="support-history"></div>
+        </div></div>
 
         <div class="card border-0 shadow-sm">
           <div class="card-body">
@@ -180,13 +190,13 @@
                   </div>
                   <div class="mb-3">
                     <label class="form-label" for="new-desc">Descripción de lo realizado</label>
-                    <textarea id="new-desc" class="form-control" rows="5" placeholder="Actividades, tiempos, novedades…"></textarea>
+                    <textarea id="new-desc" class="form-control" rows="8" maxlength="20000" placeholder="Describe con detalle tus actividades, avances, tiempos, novedades y resultados…"></textarea>
                   </div>
                   <div class="mb-3">
                     <label class="form-label" for="new-files">Evidencias</label>
                     <input id="new-files" type="file" class="form-control" multiple
-                           accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip">
-                    <div class="form-text">Imágenes, PDF, Word, Excel… máximo 10 MB por archivo.</div>
+                           accept="*/*">
+                    <div class="form-text">Fotos, videos, Office, PDF, archivos de código y otros formatos. Máximo 10 MB por archivo (ajustable en Supabase).</div>
                     <ul id="new-files-list" class="list-unstyled small mt-2 mb-0"></ul>
                   </div>
                   <div class="d-flex gap-2 justify-content-end">
@@ -203,6 +213,7 @@
       <!-- ---------- Panel del equipo (admin) ---------- -->
       <section data-view-panel="admin" class="d-none">
         <div class="row g-3 mb-3" id="adm-stats"></div>
+        <div class="card border-0 shadow-sm mb-3"><div class="card-body"><h5>Fecha límite semanal</h5><div class="row g-2 align-items-end"><div class="col-md-4"><label class="form-label" for="schedule-weekend">Semana (sábado)</label><input id="schedule-weekend" type="date" class="form-control"></div><div class="col-md-4"><label class="form-label" for="schedule-due">Fecha y hora límite</label><input id="schedule-due" type="datetime-local" class="form-control"></div><div class="col-md-3"><button id="btn-schedule" class="btn btn-primary">Guardar fecha límite</button></div><div class="col-md-1"><button id="btn-notify-missing" class="btn btn-outline-warning" title="Enviar correo a quienes faltan">Avisar</button></div></div><div id="adm-extensions" class="mt-3"></div><div id="adm-support" class="mt-3"></div></div></div>
 
         <div class="row g-3">
           <div class="col-lg-9">
@@ -237,7 +248,7 @@
 
                 <div class="d-flex justify-content-between align-items-center mb-2">
                   <span class="small text-muted" id="adm-count"></span>
-                  <button id="adm-export" class="btn btn-sm btn-outline-success" type="button"><i class="bi bi-filetype-csv me-1"></i>Exportar CSV</button>
+                  <div class="d-flex gap-2"><select id="adm-export-period" class="form-select form-select-sm" aria-label="Periodo de exportación"><option value="week">Semana elegida</option><option value="month">Mes elegido</option><option value="all">Todo</option></select><div class="btn-group btn-group-sm"><button id="adm-export" class="btn btn-outline-success" type="button">Excel</button><button id="adm-word" class="btn btn-outline-primary" type="button">Word</button><button id="adm-ppt" class="btn btn-outline-danger" type="button">PowerPoint</button></div></div>
                 </div>
 
                 <div class="table-responsive">
@@ -275,6 +286,7 @@
   <div class="toast-container position-fixed bottom-0 end-0 p-3" id="toasts"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/gitbrent/pptxgenjs/dist/pptxgen.bundle.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="js/app.js"></script>
   <script src="js/config.js"></script>

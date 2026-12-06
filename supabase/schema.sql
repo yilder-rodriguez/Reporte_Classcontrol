@@ -7,7 +7,7 @@
 create table if not exists public.profiles (
   id          uuid primary key references auth.users(id) on delete cascade,
   full_name   text not null,
-  role        text not null default 'member' check (role in ('member','admin')),
+  role        text not null default 'documentor' check (role in ('backend','frontend','documentor','fullstack','member','admin')),
   created_at  timestamptz not null default now()
 );
 
@@ -15,8 +15,9 @@ create table if not exists public.profiles (
 create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
-  insert into public.profiles (id, full_name)
-  values (new.id, coalesce(new.raw_user_meta_data->>'full_name', split_part(new.email,'@',1)));
+  insert into public.profiles (id, full_name, role)
+  values (new.id, coalesce(new.raw_user_meta_data->>'full_name', split_part(new.email,'@',1)),
+    case when new.raw_user_meta_data->>'role' in ('backend','frontend','documentor') then new.raw_user_meta_data->>'role' else 'documentor' end);
   return new;
 end $$;
 
@@ -57,6 +58,76 @@ create table if not exists public.evidences (
 );
 create index if not exists evidences_report_idx on public.evidences (report_id);
 
+-- 3b) Fechas límite, solicitudes de apoyo/prórroga y avisos ----------------
+create table if not exists public.report_schedules (
+  weekend date primary key,
+  due_at timestamptz not null,
+  updated_by uuid references public.profiles(id),
+  updated_at timestamptz not null default now()
+);
+create table if not exists public.support_messages (
+  id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id),
+  message text not null, created_at timestamptz not null default now()
+);
+create table if not exists public.extension_requests (
+  id uuid primary key default gen_random_uuid(), user_id uuid not null references public.profiles(id),
+  weekend date not null, reason text not null, evidence_path text not null,
+  status text not null default 'pendiente' check(status in ('pendiente','aprobada','rechazada')),
+  requested_at timestamptz not null default now(), reviewed_by uuid references public.profiles(id),
+  reviewed_at timestamptz, approved_until timestamptz
+);
+create table if not exists public.email_outbox (
+  id bigint generated always as identity primary key, recipient text not null, subject text not null,
+  body text not null, created_at timestamptz not null default now(), sent_at timestamptz
+);
+
+alter table public.profiles drop constraint if exists profiles_role_check;
+alter table public.profiles add constraint profiles_role_check check (role in ('backend','frontend','documentor','fullstack','member','admin'));
+alter table public.profiles alter column role set default 'documentor';
+
+create or replace function public.is_admin()
+returns boolean language sql security definer stable set search_path = public as $$
+  select exists (select 1 from public.profiles where id = auth.uid() and role in ('fullstack','admin'));
+$$;
+
+alter table public.report_schedules enable row level security;
+alter table public.support_messages enable row level security;
+alter table public.extension_requests enable row level security;
+alter table public.email_outbox enable row level security;
+grant select on public.report_schedules to authenticated;
+grant insert, update on public.report_schedules to authenticated;
+grant select, insert on public.support_messages to authenticated;
+grant select, insert on public.extension_requests to authenticated;
+grant update on public.extension_requests to authenticated;
+drop policy if exists "schedules_read" on public.report_schedules;
+create policy "schedules_read" on public.report_schedules for select to authenticated using (true);
+drop policy if exists "schedules_admin_write" on public.report_schedules;
+create policy "schedules_admin_write" on public.report_schedules for all to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists "support_read" on public.support_messages;
+create policy "support_read" on public.support_messages for select to authenticated using (user_id = auth.uid() or public.is_admin());
+drop policy if exists "support_create" on public.support_messages;
+create policy "support_create" on public.support_messages for insert to authenticated with check (user_id = auth.uid());
+drop policy if exists "extensions_read" on public.extension_requests;
+create policy "extensions_read" on public.extension_requests for select to authenticated using (user_id = auth.uid() or public.is_admin());
+drop policy if exists "extensions_create" on public.extension_requests;
+create policy "extensions_create" on public.extension_requests for insert to authenticated with check (
+  user_id = auth.uid() and status = 'pendiente' and evidence_path like auth.uid()::text || '/prorrogas/%'
+);
+drop policy if exists "extensions_admin_update" on public.extension_requests;
+create policy "extensions_admin_update" on public.extension_requests for update to authenticated using (public.is_admin()) with check (public.is_admin());
+
+create or replace function public.review_extension(p_id uuid, p_approve boolean)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Solo fullstack puede revisar'; end if;
+  update public.extension_requests set status = case when p_approve then 'aprobada' else 'rechazada' end,
+    reviewed_by = auth.uid(), reviewed_at = now(), approved_until = case when p_approve then now() + interval '1 day' else null end
+    where id = p_id and status = 'pendiente';
+end $$;
+
+-- Asignar manualmente fullstack a cada administrador después de su registro.
+-- update public.profiles set role='fullstack' where id=(select id from auth.users where email='correo@ejemplo.com');
+
 -- 4) PERMISOS POR COLUMNA (el miembro no puede auto-aprobarse) -----------
 revoke insert, update on public.reports from authenticated;
 grant  select, delete on public.reports to authenticated;
@@ -92,7 +163,11 @@ drop policy if exists "reports_delete" on public.reports;
 create policy "reports_select" on public.reports for select to authenticated
   using (user_id = auth.uid() or public.is_admin());
 create policy "reports_insert" on public.reports for insert to authenticated
-  with check (user_id = auth.uid());
+  with check (user_id = auth.uid() and (
+    not exists (select 1 from public.report_schedules s where s.weekend = reports.weekend and s.due_at < now())
+    or exists (select 1 from public.extension_requests x where x.user_id = auth.uid()
+      and x.weekend = reports.weekend and x.status = 'aprobada' and x.approved_until >= now())
+  ));
 create policy "reports_update" on public.reports for update to authenticated
   using (user_id = auth.uid() and status <> 'aprobado');
 create policy "reports_delete" on public.reports for delete to authenticated
@@ -116,6 +191,7 @@ create policy "evidences_delete" on public.evidences for delete to authenticated
 insert into storage.buckets (id, name, public)
 values ('evidencias', 'evidencias', false)
 on conflict (id) do nothing;
+update storage.buckets set file_size_limit = 10485760 where id = 'evidencias';
 
 drop policy if exists "evid_storage_insert" on storage.objects;
 drop policy if exists "evid_storage_select" on storage.objects;

@@ -25,13 +25,13 @@ reportes-classcontrol/
 
 > La anon key es pública por diseño. Lo que protege los datos son las políticas RLS del SQL. **Nunca** pongas la `service_role` key en el frontend.
 
-## 2. Usuarios y administrador
+## 2. Usuarios y roles
 
-- Cada integrante se registra desde la pestaña **Registrarme** (se crea su perfil automáticamente).
-- Para convertir a alguien en administrador, ejecuta en el SQL Editor:
+- Cada persona elige backend, frontend o documentador al registrarse.
+- El rol fullstack tiene acceso de administrador. Asígnalo manualmente a quienes deban administrar el equipo:
 
 ```sql
-update public.profiles set role = 'admin'
+update public.profiles set role = 'fullstack'
 where id = (select id from auth.users where email = 'tu-correo@ejemplo.com');
 ```
 
@@ -53,13 +53,23 @@ Para probar en local basta con abrir la carpeta con cualquier servidor estático
 
 | Rol | Puede hacer |
 | --- | --- |
-| **Integrante** | Crear reportes con evidencias, ver solo los suyos, editar/eliminar mientras no estén aprobados |
-| **Administrador** | Ver todos los reportes, aprobar / rechazar con comentario, ver quién no ha entregado, exportar CSV |
+| **Backend / Frontend / Documentador** | Crear reportes, agregar evidencias y solicitar apoyo o prórroga |
+| **Fullstack** | Revisar reportes y prórrogas, fijar fechas límite, ver faltantes y exportar Excel, Word o PowerPoint |
 
 - Un "fin de semana" se identifica por su **sábado**; si eliges otra fecha, se ajusta automáticamente al sábado correspondiente.
 - Los archivos van a un bucket **privado**; se muestran con enlaces firmados temporales (1 hora).
 - Un integrante **no puede aprobarse a sí mismo**: el estado solo cambia mediante la función `review_report`, que verifica que el usuario sea admin.
-- El panel "Sin entrega" no cuenta a los administradores.
+- El panel "Sin entrega" no cuenta a fullstack.
+
+## Brevo (correos)
+
+Los avisos se envían desde `supabase/functions/brevo-notify` para que la clave privada de Brevo nunca esté en el navegador. Después de ejecutar el SQL, despliega la función y configura estos secretos en Supabase: `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, `BREVO_SENDER_NAME`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_KEY`. La clave de servicio solo va en los secretos de la función.
+
+La función avisa a fullstack cuando se entrega un reporte. Fullstack puede pulsar **Avisar** para enviar un recordatorio a quienes aún faltan para la semana elegida. Para desplegarla, usa Supabase CLI: `supabase functions deploy brevo-notify`.
+
+## Archivos y exportación
+
+Se permite seleccionar cualquier formato de archivo; la app mantiene un máximo de 10 MB por archivo. El límite real también depende del límite configurado para Storage en Supabase. Excel se exporta como CSV compatible con Excel; Word como `.doc`; PowerPoint como `.pptx`.
 
 ## Notas del plan gratuito
 
