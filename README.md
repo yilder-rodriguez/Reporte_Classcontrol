@@ -35,6 +35,8 @@ Aplicación web para organizar los reportes semanales de ClassControl. Cada inte
 | **Documentador** | Las mismas funciones de integrante, con su rol visible en el sistema. |
 | **Fullstack** | Crear cuentas de los otros roles, configurar fechas límite, revisar reportes y prórrogas, consultar faltantes y exportar información. |
 
+Fullstack también puede crear equipos, cambiar el rol estándar y asignar integrantes a otro equipo. Cada reporte guarda una copia del rol y del equipo al momento de la entrega para que cambios posteriores no alteren informes anteriores.
+
 El formulario de registro público fue retirado. Fullstack crea las cuentas desde el panel del equipo.
 
 ## Funciones del sistema
@@ -42,10 +44,10 @@ El formulario de registro público fue retirado. Fullstack crea las cuentas desd
 ### Reportes y archivos
 
 - Cada reporte corresponde a un fin de semana, identificado por su sábado.
-- Incluye título, descripción larga y archivos adjuntos.
-- Se pueden seleccionar fotos, videos, documentos de Office, PDF, archivos de código y otros formatos.
-- El límite de esta instalación es **10 MB por archivo**. También debe respetarse el límite de Storage configurado en Supabase.
-- Los archivos se guardan en el bucket privado `evidencias`. Los enlaces para verlos son temporales.
+- Incluye título, descripción larga y hasta **10 imágenes por reporte** (incluye las agregadas después de enviar el reporte).
+- Solo se aceptan imágenes rasterizadas de hasta **10 MB cada una**.
+- Las imágenes nuevas se cargan a FileBeam mediante la Edge Function `filebeam-upload`; Supabase guarda el reporte, el enlace público y los metadatos, pero no los bytes de la imagen.
+- FileBeam entrega enlaces públicos y su API no documenta borrado. Eliminar el registro del reporte no borra la imagen alojada en FileBeam. Las imágenes antiguas que ya estaban en el bucket privado de Supabase siguen usando sus enlaces temporales.
 - El equipo fullstack puede aprobar o rechazar entregas y dejar comentarios.
 
 ### Fechas y entregas pendientes
@@ -63,8 +65,8 @@ El formulario de registro público fue retirado. Fullstack crea las cuentas desd
 ### Exportaciones
 
 - **Excel:** archivo CSV compatible con Excel.
-- **Word:** archivo `.doc` con la información de los reportes.
-- **PowerPoint:** presentación `.pptx`, una diapositiva por reporte.
+- **Word:** informe del equipo agrupado por equipo y rol, con descripción completa, fecha, estado, comentarios e imágenes.
+- **PowerPoint:** presentación del período con el resumen de integrantes, roles, equipos, descripciones e imágenes.
 - Se puede exportar una semana, un mes o todos los reportes. La semana o mes se toma de la fecha elegida en el filtro de fecha del panel.
 
 ## Estructura del proyecto
@@ -80,7 +82,8 @@ El formulario de registro público fue retirado. Fullstack crea las cuentas desd
     ├── schema.sql                     # Tablas, políticas y funciones SQL
     └── functions/
         ├── create-user/index.ts       # Alta segura de integrantes
-        └── brevo-notify/index.ts      # Envío de correos mediante Brevo
+        ├── brevo-notify/index.ts      # Envío de correos mediante Brevo
+        └── filebeam-upload/index.ts   # Validación y carga de imágenes a FileBeam
 ```
 
 ## Instalación y configuración
@@ -107,14 +110,18 @@ El formulario de registro público fue retirado. Fullstack crea las cuentas desd
 
 ### 2. Publicar las funciones de servidor
 
-Instala y autentica Supabase CLI, vincula el proyecto y despliega las dos funciones:
+Instala y autentica Supabase CLI, vincula el proyecto y despliega las Edge Functions:
 
 ```bash
 supabase login
 supabase link --project-ref TU_PROJECT_REF
 supabase functions deploy create-user
 supabase functions deploy brevo-notify
+supabase functions deploy manage-user
+supabase functions deploy filebeam-upload
 ```
+
+En proyectos ya instalados, ejecuta en el SQL Editor las migraciones `supabase/migrations/20261206_filebeam_images.sql` y `supabase/migrations/20261206_team_roles_reports.sql`. La primera aplica el máximo de 10 imágenes y guarda enlaces FileBeam; la segunda crea los equipos y conserva rol/equipo en cada reporte. En instalaciones nuevas, el esquema completo ya incluye los cambios.
 
 Fullstack podrá crear cuentas cuando `create-user` esté desplegada. La función solo permite los roles backend, frontend y documentador; no permite crear otros administradores.
 

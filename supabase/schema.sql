@@ -48,6 +48,8 @@ create table if not exists public.reports (
   weekend        date not null,                         -- sábado del fin de semana reportado
   title          text not null,
   description    text,
+  role_snapshot  text not null default 'documentor',
+  team_name_snapshot text not null default 'Sin equipo',
   status         text not null default 'enviado' check (status in ('enviado','aprobado','rechazado')),
   admin_comment  text,
   reviewed_by    uuid references public.profiles(id),
@@ -60,12 +62,33 @@ create index if not exists reports_user_idx    on public.reports (user_id);
 create table if not exists public.evidences (
   id          uuid primary key default gen_random_uuid(),
   report_id   uuid not null references public.reports(id) on delete cascade,
-  file_path   text not null,          -- ruta dentro del bucket 'evidencias'
+  file_path   text not null,          -- URL FileBeam para imágenes nuevas o ruta Storage histórica
   file_name   text not null,
   mime_type   text,
   created_at  timestamptz not null default now()
 );
 create index if not exists evidences_report_idx on public.evidences (report_id);
+
+-- Las evidencias nuevas son imágenes y cada reporte admite hasta 10.
+create or replace function public.enforce_evidence_image_limit()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare
+  image_count integer;
+begin
+  if new.mime_type is null or new.mime_type not like 'image/%' then
+    raise exception 'Solo se permiten imágenes como evidencia';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(new.report_id::text, 0));
+  select count(*) into image_count from public.evidences where report_id = new.report_id;
+  if image_count >= 10 then
+    raise exception 'Un reporte admite máximo 10 imágenes';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists evidences_image_limit on public.evidences;
+create trigger evidences_image_limit before insert on public.evidences
+for each row execute function public.enforce_evidence_image_limit();
 
 -- 3b) Fechas límite, solicitudes de prórroga y avisos ----------------------
 create table if not exists public.report_schedules (
@@ -81,6 +104,40 @@ create table if not exists public.extension_requests (
   requested_at timestamptz not null default now(), reviewed_by uuid references public.profiles(id),
   reviewed_at timestamptz, approved_until timestamptz
 );
+create table if not exists public.teams (
+  id uuid primary key default gen_random_uuid(),
+  name text not null unique,
+  is_active boolean not null default true,
+  created_by uuid references public.profiles(id),
+  created_at timestamptz not null default now()
+);
+create table if not exists public.team_memberships (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  team_id uuid not null references public.teams(id),
+  valid_from timestamptz not null default now(),
+  valid_to timestamptz,
+  assigned_by uuid references public.profiles(id)
+);
+create unique index if not exists team_memberships_one_current_idx
+  on public.team_memberships(user_id) where valid_to is null;
+
+create or replace function public.snapshot_report_team_role()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  select p.role into new.role_snapshot from public.profiles p where p.id = new.user_id;
+  select t.name into new.team_name_snapshot
+    from public.team_memberships m join public.teams t on t.id = m.team_id
+    where m.user_id = new.user_id and m.valid_to is null and m.valid_from <= now() and t.is_active
+    order by m.valid_from desc limit 1;
+  new.role_snapshot := coalesce(new.role_snapshot, 'documentor');
+  new.team_name_snapshot := coalesce(new.team_name_snapshot, 'Sin equipo');
+  return new;
+end $$;
+drop trigger if exists reports_snapshot_team_role on public.reports;
+create trigger reports_snapshot_team_role before insert on public.reports
+for each row execute function public.snapshot_report_team_role();
+
 create table if not exists public.email_outbox (
   id bigint generated always as identity primary key, recipient text not null, subject text not null,
   body text not null, created_at timestamptz not null default now(), sent_at timestamptz
@@ -104,11 +161,15 @@ $$;
 
 alter table public.report_schedules enable row level security;
 alter table public.extension_requests enable row level security;
+alter table public.teams enable row level security;
+alter table public.team_memberships enable row level security;
 alter table public.email_outbox enable row level security;
 grant select on public.report_schedules to authenticated;
 grant insert, update on public.report_schedules to authenticated;
 grant select, insert on public.extension_requests to authenticated;
 grant update on public.extension_requests to authenticated;
+grant select on public.teams, public.team_memberships to authenticated;
+revoke insert, update, delete on public.teams, public.team_memberships from authenticated;
 drop policy if exists "schedules_read" on public.report_schedules;
 create policy "schedules_read" on public.report_schedules for select to authenticated using (public.is_active_user());
 drop policy if exists "schedules_admin_write" on public.report_schedules;
@@ -117,10 +178,16 @@ drop policy if exists "extensions_read" on public.extension_requests;
 create policy "extensions_read" on public.extension_requests for select to authenticated using ((user_id = auth.uid() and public.is_active_user()) or public.is_admin());
 drop policy if exists "extensions_create" on public.extension_requests;
 create policy "extensions_create" on public.extension_requests for insert to authenticated with check (
-  user_id = auth.uid() and public.is_active_user() and status = 'pendiente' and evidence_path like auth.uid()::text || '/prorrogas/%'
+  user_id = auth.uid() and public.is_active_user() and status = 'pendiente' and
+  (evidence_path like auth.uid()::text || '/prorrogas/%' or evidence_path like 'https://files.filebeam.xyz/%')
 );
 drop policy if exists "extensions_admin_update" on public.extension_requests;
 create policy "extensions_admin_update" on public.extension_requests for update to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists "teams_active_read" on public.teams;
+create policy "teams_active_read" on public.teams for select to authenticated using (public.is_active_user() and (is_active or public.is_admin()));
+drop policy if exists "team_memberships_read" on public.team_memberships;
+create policy "team_memberships_read" on public.team_memberships for select to authenticated
+  using (public.is_active_user() and (user_id = auth.uid() or public.is_admin()));
 
 create or replace function public.review_extension(p_id uuid, p_approve boolean)
 returns void language plpgsql security definer set search_path = public as $$
@@ -181,17 +248,15 @@ create policy "reports_delete" on public.reports for delete to authenticated
 
 -- evidences
 drop policy if exists "evidences_select" on public.evidences;
-drop policy if exists "evidences_insert" on public.evidences;
 drop policy if exists "evidences_delete" on public.evidences;
 create policy "evidences_select" on public.evidences for select to authenticated
   using (exists (select 1 from public.reports r
                  where r.id = report_id and ((r.user_id = auth.uid() and public.is_active_user()) or public.is_admin())));
-create policy "evidences_insert" on public.evidences for insert to authenticated
-  with check (exists (select 1 from public.reports r
-                      where r.id = report_id and r.user_id = auth.uid() and public.is_active_user()));
 create policy "evidences_delete" on public.evidences for delete to authenticated
   using (exists (select 1 from public.reports r
                       where r.id = report_id and ((r.user_id = auth.uid() and public.is_active_user() and r.status <> 'aprobado') or public.is_admin())));
+-- La Edge Function valida/sube imágenes y registra la evidencia con service role.
+revoke insert on public.evidences from authenticated;
 
 -- 6) STORAGE (bucket privado para los archivos) --------------------------
 insert into storage.buckets (id, name, public)

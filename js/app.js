@@ -7,6 +7,7 @@
 
 const BUCKET = 'evidencias';
 const MAX_FILE_MB = 10;
+const MAX_REPORT_IMAGES = 10;
 const roleLabels = { backend: 'Programador de backend', frontend: 'Programador de frontend', documentor: 'Documentador', fullstack: 'Programador fullstack', member: 'Integrante', admin: 'Administrador' };
 
 let sb = null; // cliente de Supabase (se crea en boot)
@@ -19,7 +20,9 @@ const state = {
   profile: null,
   mine: [],      // reportes propios
   all: [],       // todos los reportes (solo admin)
-  members: []    // perfiles (solo admin)
+  members: [],   // perfiles (solo admin)
+  teams: [],
+  teamMemberships: []
 };
 
 const STATUS = {
@@ -96,9 +99,37 @@ const safeName = n => n.normalize('NFD').replace(/[̀-ͯ]/g, '')
 
 function validateFiles(files) {
   for (const f of files) {
+    if (!isImageFile(f)) return `"${f.name}" no es una imagen válida.`;
     if (f.size > MAX_FILE_MB * 1024 * 1024) return `"${f.name}" supera ${MAX_FILE_MB} MB.`;
   }
   return null;
+}
+
+function isImageFile(file) {
+  return /^image\/(jpeg|png|gif|webp|avif|heic|heif|bmp|tiff?)$/i.test(file.type) ||
+    /\.(jpe?g|png|gif|webp|avif|heic|heif|bmp|tiff?)$/i.test(file.name);
+}
+
+const isFilebeamUrl = value => {
+  try { const url = new URL(value); return url.protocol === 'https:' && url.hostname === 'files.filebeam.xyz'; }
+  catch { return false; }
+};
+
+async function uploadImageToFilebeam(file, fields = {}) {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  for (const [key, value] of Object.entries(fields)) form.append(key, value);
+  const { data: { session }, error: sessionError } = await sb.auth.getSession();
+  if (sessionError || !session?.access_token) throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
+  const response = await fetch(`${CONFIG.SUPABASE_URL}/functions/v1/filebeam-upload`, {
+    method: 'POST',
+    headers: { apikey: CONFIG.SUPABASE_ANON_KEY, Authorization: `Bearer ${session.access_token}` },
+    body: form
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Falló la carga de imagen (${response.status}).`);
+  if (!data?.url || !isFilebeamUrl(data.url)) throw new Error('Filebeam devolvió una URL inesperada.');
+  return { url: data.url, mimeType: data.mimeType };
 }
 
 function authError(msg) {
@@ -210,19 +241,25 @@ async function loadMine() {
 }
 
 async function loadAdminData() {
-  const [reps, mems, extensions] = await Promise.all([
+  const [reps, mems, extensions, teams, memberships] = await Promise.all([
     sb.from('reports').select('*, evidences(count)')
       .order('weekend', { ascending: false })
       .order('created_at', { ascending: false }),
     sb.from('profiles').select('*').order('full_name'),
-    sb.from('extension_requests').select('*').eq('status','pendiente').order('requested_at')
+    sb.from('extension_requests').select('*').eq('status','pendiente').order('requested_at'),
+    sb.from('teams').select('*').order('name'),
+    sb.from('team_memberships').select('*').is('valid_to', null)
   ]);
   if (reps.error) throw reps.error;
   if (mems.error) throw mems.error;
   if (extensions.error) throw extensions.error;
+  if (teams.error) throw teams.error;
+  if (memberships.error) throw memberships.error;
   state.all = reps.data || [];
   state.members = mems.data || [];
   state.extensions = extensions.data || [];
+  state.teams = teams.data || [];
+  state.teamMemberships = memberships.data || [];
 
   const sel = $('#adm-member');
   const current = sel.value;
@@ -236,24 +273,49 @@ async function loadAdminData() {
 function renderAdminUsers() {
   const body=$('#adm-users');
   if(!body)return;
+  const roleOptions = ['backend','frontend','documentor','member'];
   body.innerHTML=state.members.map(m=>{
     const active=m.is_active!==false, privileged=['admin','fullstack'].includes(m.role), self=m.id===state.user.id;
-    return `<tr><td class="fw-semibold">${esc(m.full_name)}</td><td>${esc(m.email||'—')}</td><td>${esc(roleLabels[m.role]||m.role)}</td><td><span class="badge ${active?'text-bg-success':'text-bg-secondary'}">${active?'Activa':'Desactivada'}</span></td><td class="text-end">${privileged||self?'<span class="small text-muted">Protegida</span>':`<button class="btn btn-sm ${active?'btn-outline-danger':'btn-outline-success'}" data-user-toggle="${esc(m.id)}" data-next-active="${!active}">${active?'Desactivar':'Activar'}</button>`}</td></tr>`;
-  }).join('')||'<tr><td colspan="5" class="text-muted">No hay cuentas registradas.</td></tr>';
+    const currentTeam = state.teamMemberships.find(x=>x.user_id===m.id)?.team_id || '';
+    const roleControl = privileged
+      ? `<span class="small">${esc(roleLabels[m.role]||m.role)}</span>`
+      : `<select class="form-select form-select-sm" data-role-user="${esc(m.id)}" aria-label="Rol de ${esc(m.full_name)}">${roleOptions.map(role=>`<option value="${role}" ${m.role===role?'selected':''}>${esc(roleLabels[role])}</option>`).join('')}</select>`;
+    const teamControl = `<select class="form-select form-select-sm" data-team-user="${esc(m.id)}" aria-label="Equipo de ${esc(m.full_name)}"><option value="">Sin equipo</option>${state.teams.filter(t=>t.is_active).map(t=>`<option value="${esc(t.id)}" ${currentTeam===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select>`;
+    return `<tr><td class="fw-semibold">${esc(m.full_name)}</td><td>${esc(m.email||'—')}</td><td>${roleControl}</td><td>${teamControl}</td><td><span class="badge ${active?'text-bg-success':'text-bg-secondary'}">${active?'Activa':'Desactivada'}</span></td><td class="text-end">${privileged||self?'<span class="small text-muted">Protegida</span>':`<button class="btn btn-sm ${active?'btn-outline-danger':'btn-outline-success'}" data-user-toggle="${esc(m.id)}" data-next-active="${!active}">${active?'Desactivar':'Activar'}</button>`}</td></tr>`;
+  }).join('')||'<tr><td colspan="6" class="text-muted">No hay cuentas registradas.</td></tr>';
+  const teamList=$('#adm-team-list');
+  if(teamList) teamList.innerHTML=state.teams.length?state.teams.map(t=>`<span class="badge rounded-pill text-bg-light border me-1 mb-1">${esc(t.name)}${t.is_active?'':' · Inactivo'}</span>`).join(''):'<span class="small text-muted">Crea el primer equipo para asignar integrantes.</span>';
+
+  $$('[data-role-user]',body).forEach(select=>select.addEventListener('change',async()=>{
+    const member=state.members.find(m=>m.id===select.dataset.roleUser); if(!member)return;
+    try { await invokeManageUser({action:'role',userId:member.id,role:select.value}); toast(`Rol de ${member.full_name} actualizado.`); await loadAdminData(); }
+    catch(error) { fail(error,'No se pudo cambiar el rol'); await loadAdminData(); }
+  }));
+  $$('[data-team-user]',body).forEach(select=>select.addEventListener('change',async()=>{
+    const member=state.members.find(m=>m.id===select.dataset.teamUser); if(!member)return;
+    try { await invokeManageUser({action:'team',userId:member.id,teamId:select.value||null}); toast(`Equipo de ${member.full_name} actualizado.`); await loadAdminData(); }
+    catch(error) { fail(error,'No se pudo cambiar el equipo'); await loadAdminData(); }
+  }));
   $$('[data-user-toggle]',body).forEach(button=>button.addEventListener('click',async()=>{
     const shouldActivate=button.dataset.nextActive==='true';
     const person=state.members.find(m=>m.id===button.dataset.userToggle);
     if(!person)return;
     if(!confirm(`${shouldActivate?'¿Activar':'¿Desactivar'} la cuenta de ${person.full_name}?`))return;
     setBusy(button,true,shouldActivate?'Activando…':'Desactivando…');
-    const {data,error}=await sb.functions.invoke('manage-user',{body:{userId:person.id,active:shouldActivate}});
-    if(error){
-      let message=error.message;
-      try{const payload=await error.context?.json();message=payload?.error||payload?.message||message;}catch{}
-      toast(message,'danger');setBusy(button,false);return;
-    }
+    try { await invokeManageUser({userId:person.id,active:shouldActivate}); }
+    catch(error){toast(error.message,'danger');setBusy(button,false);return;}
     toast(`Cuenta ${shouldActivate?'activada':'desactivada'}.`);await loadAdminData();
   }));
+}
+
+async function invokeManageUser(body) {
+  const {data,error}=await sb.functions.invoke('manage-user',{body});
+  if(error){
+    let message=error.message;
+    try{const payload=await error.context?.json();message=payload?.error||payload?.message||message;}catch{}
+    throw new Error(message);
+  }
+  return data;
 }
 
 async function loadSchedule() {
@@ -324,17 +386,8 @@ async function uploadEvidences(reportId, files, onProgress) {
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     onProgress?.(i + 1, files.length);
-    const path = `${state.user.id}/${reportId}/${Date.now()}_${i}_${safeName(f.name)}`;
-    const up = await sb.storage.from(BUCKET).upload(path, f, { contentType: f.type || undefined, upsert: false });
-    if (up.error) { failed.push(`${f.name} (${up.error.message})`); continue; }
-    const ins = await sb.from('evidences').insert({
-      report_id: reportId, file_path: path, file_name: f.name, mime_type: f.type || null
-    });
-    if (ins.error) {
-      await sb.storage.from(BUCKET).remove([path]);
-      failed.push(`${f.name} (${ins.error.message})`);
-      continue;
-    }
+    try { await uploadImageToFilebeam(f, { purpose: 'report', reportId }); }
+    catch (error) { failed.push(`${f.name} (${error.message})`); continue; }
     ok++;
   }
   return { ok, failed };
@@ -351,6 +404,7 @@ async function submitNewReport(e) {
   if (!weekendVal) return toast('Elige el fin de semana.', 'warning');
   if (!title) return toast('Escribe un título para el reporte.', 'warning');
   if (!files.length && !description) return toast('Escribe una descripción o adjunta evidencia.', 'warning');
+  if (files.length > MAX_REPORT_IMAGES) return toast(`Puedes adjuntar máximo ${MAX_REPORT_IMAGES} imágenes por reporte.`, 'warning');
   const bad = validateFiles(files);
   if (bad) return toast(bad, 'warning');
 
@@ -438,7 +492,7 @@ async function openReport(id) {
         <div class="border rounded p-3 mt-4 bg-light">
           <label class="form-label fw-semibold" for="add-files">Agregar más evidencias</label>
           <div class="input-group">
-            <input id="add-files" type="file" class="form-control" multiple accept="*/*">
+            <input id="add-files" type="file" class="form-control" multiple accept="image/*">
             <button id="btn-add-files" class="btn btn-primary" type="button"><i class="bi bi-upload me-1"></i>Subir</button>
           </div>
         </div>` : ''}
@@ -481,11 +535,15 @@ async function renderEvidences(r, canEdit) {
     if (error) throw error;
     if (!evs.length) { grid.innerHTML = '<div class="col-12 text-muted">Sin evidencias.</div>'; return; }
 
-    const signed = await sb.storage.from(BUCKET).createSignedUrls(evs.map(e => e.file_path), 3600);
+    const storedPaths = evs.map(e => e.file_path).filter(path => !isFilebeamUrl(path));
+    const signed = storedPaths.length
+      ? await sb.storage.from(BUCKET).createSignedUrls(storedPaths, 3600)
+      : { data: [], error: null };
+    if (signed.error) throw signed.error;
     const urls = {};
     (signed.data || []).forEach(s => { if (s.signedUrl) urls[s.path] = s.signedUrl; });
 
-    grid.innerHTML = evs.map(ev => evidenceCard(ev, urls[ev.file_path], canEdit)).join('');
+    grid.innerHTML = evs.map(ev => evidenceCard(ev, isFilebeamUrl(ev.file_path) ? ev.file_path : urls[ev.file_path], canEdit)).join('');
     $$('[data-del-evid]', grid).forEach(b =>
       b.addEventListener('click', () => deleteEvidence(r, b.dataset.delEvid, b.dataset.path, canEdit)));
   } catch (err) {
@@ -498,6 +556,11 @@ async function addEvidences(r) {
   if (!files.length) return toast('Elige al menos un archivo.', 'warning');
   const bad = validateFiles(files);
   if (bad) return toast(bad, 'warning');
+  const { count, error: countError } = await sb.from('evidences').select('id', { count: 'exact', head: true }).eq('report_id', r.id);
+  if (countError) return fail(countError, 'No se pudo comprobar el límite de imágenes');
+  if ((count || 0) + files.length > MAX_REPORT_IMAGES) {
+    return toast(`Este reporte ya tiene ${count || 0} imágenes. El máximo es ${MAX_REPORT_IMAGES}.`, 'warning');
+  }
 
   const btn = $('#btn-add-files');
   setBusy(btn, true, 'Subiendo…');
@@ -516,12 +579,17 @@ async function addEvidences(r) {
 }
 
 async function deleteEvidence(r, evId, path, canEdit) {
-  if (!confirm('¿Quitar esta evidencia?')) return;
+  if (!confirm(isFilebeamUrl(path)
+    ? '¿Quitar esta imagen del reporte? FileBeam no permite borrarla del servidor y su enlace público seguirá funcionando.'
+    : '¿Quitar esta evidencia?')) return;
   try {
-    await sb.storage.from(BUCKET).remove([path]);
+    if (!isFilebeamUrl(path)) {
+      const { error: storageError } = await sb.storage.from(BUCKET).remove([path]);
+      if (storageError) throw storageError;
+    }
     const { error } = await sb.from('evidences').delete().eq('id', evId);
     if (error) throw error;
-    toast('Evidencia eliminada.');
+    toast(isFilebeamUrl(path) ? 'Imagen quitada del reporte; FileBeam conserva el archivo público.' : 'Evidencia eliminada.');
     await refreshAll();
     renderEvidences(r, canEdit);
   } catch (err) {
@@ -530,10 +598,15 @@ async function deleteEvidence(r, evId, path, canEdit) {
 }
 
 async function deleteReport(r) {
-  if (!confirm('¿Eliminar este reporte y todas sus evidencias? Esta acción no se puede deshacer.')) return;
+  if (!confirm('¿Eliminar este reporte? Las imágenes de FileBeam tienen enlaces públicos y no se borrarán del servidor.')) return;
   try {
-    const { data: evs } = await sb.from('evidences').select('file_path').eq('report_id', r.id);
-    if (evs?.length) await sb.storage.from(BUCKET).remove(evs.map(e => e.file_path));
+    const { data: evs, error: evidencesError } = await sb.from('evidences').select('file_path').eq('report_id', r.id);
+    if (evidencesError) throw evidencesError;
+    const legacyPaths = (evs || []).map(e => e.file_path).filter(path => !isFilebeamUrl(path));
+    if (legacyPaths.length) {
+      const { error: storageError } = await sb.storage.from(BUCKET).remove(legacyPaths);
+      if (storageError) throw storageError;
+    }
     const { data, error } = await sb.from('reports').delete().eq('id', r.id).select();
     if (error) throw error;
     if (!data?.length) throw new Error('No tienes permiso para eliminar este reporte.');
@@ -640,21 +713,52 @@ function exportRows() {
   return base.filter(r=>period==='week'?r.weekend===day:r.weekend.slice(0,7)===day.slice(0,7));
 }
 
-function exportCSV() {
+const reportRole = r => r.role_snapshot || state.members.find(m=>m.id===r.user_id)?.role || 'Sin rol histórico';
+const reportTeam = r => r.team_name_snapshot || 'Sin equipo';
+
+function exportPeriodLabel() {
+  const period=$('#adm-export-period').value;
+  const date=$('#adm-weekend').value || currentWeekendISO();
+  if(period==='week') return `Semana ${weekendLabel(snapISO(date))}`;
+  if(period==='month') return `Mes ${date.slice(0,7)}`;
+  return 'Todo el historial disponible';
+}
+
+async function loadExportEvidence(rows) {
+  const byReport = new Map(rows.map(r=>[r.id,[]]));
+  if(!rows.length)return byReport;
+  const {data:evidences,error}=await sb.from('evidences').select('report_id,file_path,file_name,mime_type')
+    .in('report_id',rows.map(r=>r.id)).order('created_at');
+  if(error)throw error;
+  const legacy=evidences.filter(e=>!isFilebeamUrl(e.file_path));
+  const signed=legacy.length?await sb.storage.from(BUCKET).createSignedUrls(legacy.map(e=>e.file_path),3600):{data:[],error:null};
+  if(signed.error)throw signed.error;
+  const signedByPath=new Map((signed.data||[]).map(x=>[x.path,x.signedUrl]));
+  evidences.forEach(e=>{
+    const url=isFilebeamUrl(e.file_path)?e.file_path:signedByPath.get(e.file_path);
+    byReport.get(e.report_id)?.push({...e,url});
+  });
+  return byReport;
+}
+
+async function exportCSV() {
   const rows = exportRows();
   if (!rows.length) return toast('No hay datos para exportar.', 'warning');
-  const head = ['Fin de semana (sábado)', 'Integrante', 'Título', 'Descripción', 'Estado', 'Comentario admin', 'Evidencias', 'Enviado'];
+  let evidence;
+  try { evidence=await loadExportEvidence(rows); }
+  catch(error) { return fail(error,'No se pudieron cargar las imágenes del informe'); }
+  const head = ['Equipo', 'Rol al entregar', 'Integrante', 'Fin de semana (sábado)', 'Título', 'Descripción completa', 'Estado', 'Comentario admin', 'Enlaces de imágenes', 'Enviado'];
   const lines = [head.map(csvCell).join(',')];
   rows.forEach(r => lines.push([
-    r.weekend, memberName(r.user_id), r.title, r.description || '',
-    (STATUS[r.status] || STATUS.enviado).label, r.admin_comment || '', evCount(r),
+    reportTeam(r), roleLabels[reportRole(r)]||reportRole(r), memberName(r.user_id), r.weekend, r.title, r.description || '',
+    (STATUS[r.status] || STATUS.enviado).label, r.admin_comment || '', (evidence.get(r.id)||[]).map(e=>e.url||e.file_path).join(' | '),
     new Date(r.created_at).toLocaleString('es-CO')
   ].map(csvCell).join(',')));
 
   const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `reportes_${$('#adm-export-period').value}_${$('#adm-weekend').value || currentWeekendISO()}.csv`;
+  a.download = `informe_classcontrol_${$('#adm-export-period').value}_${$('#adm-weekend').value || currentWeekendISO()}.csv`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -663,13 +767,15 @@ function exportCSV() {
 
 async function requestExtension() {
   const file = $('#extension-photo').files[0], reason = $('#extension-reason').value.trim();
-  if (!file || !file.type.startsWith('image/')) return toast('Adjunta una foto de evidencia.', 'warning');
+  if (!file || !isImageFile(file)) return toast('Adjunta una foto de evidencia.', 'warning');
+  const bad = validateFiles([file]);
+  if (bad) return toast(bad, 'warning');
   if (!reason) return toast('Explica el motivo de la solicitud.', 'warning');
-  const id = crypto.randomUUID(), path = `${state.user.id}/prorrogas/${id}_${safeName(file.name)}`;
-  const up = await sb.storage.from(BUCKET).upload(path,file,{contentType:file.type});
-  if (up.error) return fail(up.error,'No se pudo subir la evidencia');
-  const {error}=await sb.from('extension_requests').insert({user_id:state.user.id,weekend:currentWeekendISO(),reason,evidence_path:path});
-  if(error){await sb.storage.from(BUCKET).remove([path]);return fail(error,'No se pudo enviar la solicitud');}
+  let uploaded;
+  try { uploaded = await uploadImageToFilebeam(file, { purpose: 'extension', weekend: currentWeekendISO() }); }
+  catch (error) { return fail(error, 'No se pudo subir la evidencia'); }
+  const {error}=await sb.from('extension_requests').insert({user_id:state.user.id,weekend:currentWeekendISO(),reason,evidence_path:uploaded.url});
+  if(error)return fail(error,'No se pudo guardar la solicitud');
   $('#extension-box').classList.add('d-none'); toast('Solicitud enviada para revisión.');
 }
 
@@ -687,21 +793,87 @@ function renderAdminRequests() {
   const exts=state.extensions||[];
   $('#adm-extensions').innerHTML='<h6>Solicitudes de prórroga</h6>'+ (exts.length?exts.map(x=>`<div class="border rounded p-2 mb-2"><strong>${esc(memberName(x.user_id))}</strong> · ${esc(weekendLabel(x.weekend))}<p class="mb-1">${esc(x.reason)}</p><button class="btn btn-sm btn-outline-primary me-1" data-evidence="${esc(x.evidence_path)}">Ver foto</button><button class="btn btn-sm btn-success" data-extension="${esc(x.id)}">Aprobar un día</button><button class="btn btn-sm btn-outline-danger ms-1" data-extension="${esc(x.id)}" data-approve="false">Rechazar</button></div>`).join(''):'<p class="text-muted small">No hay solicitudes pendientes.</p>');
   $$('[data-extension]').forEach(b=>b.onclick=async()=>{const {error}=await sb.rpc('review_extension',{p_id:b.dataset.extension,p_approve:b.dataset.approve!=='false'});if(error)return fail(error,'No se pudo revisar');toast('Solicitud revisada.');await refreshAll();});
-  $$('[data-evidence]').forEach(b=>b.onclick=async()=>{const {data,error}=await sb.storage.from(BUCKET).createSignedUrl(b.dataset.evidence,3600);if(error)return fail(error,'No se pudo abrir la foto');window.open(data.signedUrl,'_blank','noopener');});
+  $$('[data-evidence]').forEach(b=>b.onclick=async()=>{
+    const path=b.dataset.evidence;
+    if(isFilebeamUrl(path)){window.open(path,'_blank','noopener');return;}
+    const {data,error}=await sb.storage.from(BUCKET).createSignedUrl(path,3600);
+    if(error)return fail(error,'No se pudo abrir la foto');
+    window.open(data.signedUrl,'_blank','noopener');
+  });
 }
 
 async function exportHTML(kind) {
   const rows=exportRows(); if(!rows.length)return toast('No hay datos para exportar.','warning');
-  const period=$('#adm-export-period').value, title=`Reporte ${period==='week'?'semanal':period==='month'?'mensual':'general'} ClassControl`;
+  const period=$('#adm-export-period').value, periodLabel=exportPeriodLabel();
+  let evidence;
+  try { evidence=await loadExportEvidence(rows); }
+  catch(error) { return fail(error,'No se pudieron cargar las imágenes del informe'); }
+  const dateGenerated=new Date().toLocaleString('es-CO',{dateStyle:'long',timeStyle:'short'});
+  const title=`Informe de trabajo · Sistema ClassControl · ${periodLabel}`;
   if(kind==='ppt') {
     if(!window.PptxGenJS)return toast('No cargó el generador de PowerPoint.','danger');
     const ppt=new window.PptxGenJS(); ppt.layout='LAYOUT_WIDE'; ppt.author='ClassControl';
-    for(const r of rows){const slide=ppt.addSlide();slide.addText(title,{x:.5,y:.35,w:12,h:.4,fontSize:22,bold:true,color:'3730A3'});slide.addText(r.title,{x:.7,y:1.2,w:11.8,h:.7,fontSize:26,bold:true});slide.addText(`${memberName(r.user_id)} · ${weekendLabel(r.weekend)} · ${(STATUS[r.status]||STATUS.enviado).label}`,{x:.7,y:2,w:11.8,h:.4,fontSize:14,color:'555555'});slide.addText(r.description||'Sin descripción',{x:.7,y:2.7,w:11.8,h:3.7,fontSize:18,breakLine:false,fit:'shrink'});}
-    await ppt.writeFile({fileName:`reportes_${period}_${$('#adm-weekend').value||currentWeekendISO()}.pptx`}); return;
+    const cover=ppt.addSlide();
+    cover.background={color:'F5F7FF'};
+    cover.addText('EQUIPO DEL SISTEMA CLASSCONTROL',{x:.7,y:.8,w:11.8,h:.5,fontSize:16,bold:true,color:'4F46E5'});
+    cover.addText('Informe de trabajo del equipo',{x:.7,y:1.55,w:11.8,h:.8,fontSize:30,bold:true,color:'172554'});
+    cover.addText(`${periodLabel}\nGenerado: ${dateGenerated}\n${rows.length} reportes · ${new Set(rows.map(r=>r.user_id)).size} integrantes`,{x:.7,y:2.7,w:11.8,h:1.2,fontSize:18,color:'334155'});
+    const roles=[...new Set([...rows.map(reportRole),...state.members.filter(m=>m.is_active!==false).map(m=>m.role)])].map(role=>roleLabels[role]||role).sort((a,b)=>a.localeCompare(b,'es')).join(' · ');
+    cover.addText(`Roles incluidos: ${roles}`,{x:.7,y:4.3,w:11.8,h:1,fontSize:16,color:'334155',breakLine:false,fit:'shrink'});
+    for(const r of rows){
+      const slide=ppt.addSlide();
+      const images=(evidence.get(r.id)||[]).filter(e=>e.url&&e.mime_type?.startsWith('image/'));
+      slide.addText('EQUIPO DEL SISTEMA CLASSCONTROL',{x:.55,y:.25,w:12,h:.3,fontSize:11,bold:true,color:'4F46E5'});
+      slide.addText(r.title,{x:.55,y:.75,w:12,h:.6,fontSize:24,bold:true,color:'172554',fit:'shrink'});
+      slide.addText(`${memberName(r.user_id)} · ${roleLabels[reportRole(r)]||reportRole(r)} · Equipo: ${reportTeam(r)}\n${weekendLabel(r.weekend)} · ${new Date(r.created_at).toLocaleString('es-CO')} · ${(STATUS[r.status]||STATUS.enviado).label}`,{x:.55,y:1.45,w:12,h:.7,fontSize:12,color:'475569',breakLine:false,fit:'shrink'});
+      slide.addText(r.description||'Sin descripción.',{x:.55,y:2.3,w:images.length?6.1:12,h:4.5,fontSize:15,color:'1E293B',breakLine:false,fit:'shrink',valign:'top'});
+      if(images.length) {
+        slide.addImage({path:images[0].url,x:7.0,y:2.3,w:5.7,h:4.1,sizing:{type:'contain',w:5.7,h:4.1},hyperlink:{url:images[0].url},altText:images[0].file_name});
+        slide.addText(images[0].file_name,{x:7.0,y:6.48,w:5.7,h:.25,fontSize:9,color:'475569',fit:'shrink'});
+      }
+      if(r.admin_comment)slide.addText(`Revisión: ${r.admin_comment}`,{x:.55,y:6.9,w:12,h:.35,fontSize:10,color:'475569',breakLine:false,fit:'shrink'});
+      for(let i=1;i<images.length;i+=4){
+        const gallery=ppt.addSlide();
+        gallery.addText(`Evidencias · ${memberName(r.user_id)} · ${r.title}`,{x:.55,y:.25,w:12,h:.45,fontSize:17,bold:true,color:'253478',fit:'shrink'});
+        images.slice(i,i+4).forEach((img,j)=>{
+          const x = j % 2 === 0 ? 0.6 : 6.85, y = j < 2 ? 1.15 : 4.05;
+          gallery.addImage({path:img.url,x,y,w:5.7,h:2.25,sizing:{type:'contain',w:5.7,h:2.25},hyperlink:{url:img.url},altText:img.file_name});
+          gallery.addText(img.file_name,{x,y:y+2.28,w:5.7,h:.25,fontSize:9,color:'475569',fit:'shrink'});
+        });
+      }
+    }
+    await ppt.writeFile({fileName:`informe_classcontrol_${period}_${$('#adm-weekend').value||currentWeekendISO()}.pptx`}); return;
   }
-  const body=rows.map(r=>`<section style="page-break-after:always"><h1>${esc(r.title)}</h1><p>${esc(weekendLabel(r.weekend))} · ${esc(memberName(r.user_id))} · ${esc((STATUS[r.status]||STATUS.enviado).label)}</p><p>${esc(r.description||'')}</p></section>`).join('');
-  const doc=`<!doctype html><meta charset="utf-8"><title>${title}</title><h1>${title}</h1>${body}`;
-  const blob=new Blob([doc],{type:'application/msword;charset=utf-8'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`reportes_word_${period}_${$('#adm-weekend').value||currentWeekendISO()}.doc`;a.click();URL.revokeObjectURL(a.href);
+  const grouped=new Map();
+  rows.forEach(r=>{
+    const key=reportTeam(r); if(!grouped.has(key))grouped.set(key,[]); grouped.get(key).push(r);
+  });
+  const teamSections=[...grouped.entries()].sort(([a],[b])=>a.localeCompare(b,'es')).map(([team,teamRows])=>{
+    const roleGroups=new Map();
+    teamRows.forEach(r=>{const role=reportRole(r);if(!roleGroups.has(role))roleGroups.set(role,[]);roleGroups.get(role).push(r);});
+    const rolesHtml=[...roleGroups.entries()].sort(([a],[b])=>(roleLabels[a]||a).localeCompare(roleLabels[b]||b,'es')).map(([role,roleRows])=>
+      `<h3>${esc(roleLabels[role]||role)}</h3>${roleRows.map(r=>{
+        const images=(evidence.get(r.id)||[]).filter(e=>e.url&&e.mime_type?.startsWith('image/'));
+        const imageHtml=images.length?`<div class="images">${images.map(img=>`<figure><a href="${esc(img.url)}"><img src="${esc(img.url)}" alt="${esc(img.file_name)}"></a><figcaption>${esc(img.file_name)}</figcaption></figure>`).join('')}</div>`:'<p class="muted">Sin imágenes adjuntas.</p>';
+        return `<article class="report"><h2>${esc(r.title)}</h2><p class="meta"><strong>${esc(memberName(r.user_id))}</strong> · ${esc(weekendLabel(r.weekend))} · Entregado: ${esc(new Date(r.created_at).toLocaleString('es-CO'))} · Estado: ${esc((STATUS[r.status]||STATUS.enviado).label)}</p><h4>Trabajo realizado</h4><div class="description">${esc(r.description||'Sin descripción.')}</div>${r.admin_comment?`<p><strong>Comentario de revisión:</strong> ${esc(r.admin_comment)}</p>`:''}<h4>Evidencias</h4>${imageHtml}</article>`;
+      }).join('')}`
+    ).join('');
+    return `<section><h2 class="team">${esc(team)}</h2>${rolesHtml}</section>`;
+  }).join('');
+  const roster=state.members.filter(m=>m.is_active!==false&&!['admin','fullstack'].includes(m.role));
+  const periodRows=state.all.filter(r=>period==='all'||(period==='week'?r.weekend===snapISO($('#adm-weekend').value||currentWeekendISO()):r.weekend.slice(0,7)===($('#adm-weekend').value||currentWeekendISO()).slice(0,7)));
+  const deliveredInPeriod=new Set(periodRows.map(r=>r.user_id));
+  const noReport=roster.filter(m=>!deliveredInPeriod.has(m.id));
+  const noReportHtml=noReport.length?`<section class="no-report"><h2>Integrantes activos sin reporte en este informe</h2><ul>${noReport.map(m=>{
+    const teamId=state.teamMemberships.find(x=>x.user_id===m.id)?.team_id;
+    const team=state.teams.find(t=>t.id===teamId)?.name||'Sin equipo';
+    return `<li>${esc(m.full_name)} · ${esc(roleLabels[m.role]||m.role)} · ${esc(team)}</li>`;
+  }).join('')}</ul><p class="muted">Esta lista usa los roles y equipos actuales al generar el documento.</p></section>`:'';
+  const roleSummary=[...new Set([...rows.map(reportRole),...state.members.filter(m=>m.is_active!==false).map(m=>m.role)])].map(role=>roleLabels[role]||role).sort((a,b)=>a.localeCompare(b,'es')).join(', ')||'Sin roles';
+  const doc=`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(title)}</title><style>
+    body{font-family:Arial,sans-serif;color:#172033;line-height:1.5;margin:36px}h1{font-size:28px;color:#253478;margin-bottom:4px}h2{color:#253478;border-bottom:1px solid #ccd3e8;padding-bottom:6px}h2.team{margin-top:34px;background:#f2f4fb;padding:10px}h3{color:#3949ab;margin-top:22px}h4{margin:14px 0 4px}.cover{border-bottom:4px solid #4f46e5;padding-bottom:20px;margin-bottom:26px}.muted,.meta{color:#526078}.report{border:1px solid #d7dced;border-radius:8px;padding:16px;margin:14px 0 22px;page-break-inside:avoid}.description{white-space:pre-wrap}.images{display:flex;flex-wrap:wrap;gap:12px}.images figure{margin:0;width:31%;}.images img{width:100%;max-height:280px;object-fit:contain;border:1px solid #d7dced;border-radius:5px}.images figcaption{font-size:11px;color:#526078}.no-report{margin-top:30px;background:#f8fafc;padding:12px}@media print{body{margin:18mm}.report{break-inside:avoid}}
+    </style></head><body><header class="cover"><p><strong>EQUIPO DEL SISTEMA CLASSCONTROL</strong></p><h1>Informe de trabajo del equipo</h1><p><strong>Período:</strong> ${esc(periodLabel)}<br><strong>Fecha de generación:</strong> ${esc(dateGenerated)}<br><strong>Reportes:</strong> ${rows.length} · <strong>Integrantes con entregas:</strong> ${new Set(rows.map(r=>r.user_id)).size}<br><strong>Roles incluidos:</strong> ${esc(roleSummary)}</p><p>Este informe reúne el trabajo descrito por cada integrante, su equipo y rol al momento de la entrega, las fechas, revisiones y evidencias adjuntas.</p></header>${teamSections}${noReportHtml}<footer><hr><small>ClassControl · Informe generado el ${esc(dateGenerated)}</small></footer></body></html>`;
+  const blob=new Blob([doc],{type:'application/msword;charset=utf-8'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`informe_classcontrol_${period}_${$('#adm-weekend').value||currentWeekendISO()}.doc`;a.click();URL.revokeObjectURL(a.href);
 }
 
 /* ---------- Eventos ---------- */
@@ -733,6 +905,18 @@ function bindEvents() {
     finally { setBusy(btn,false); }
   });
 
+  $('#form-create-team').addEventListener('submit', async e => {
+    e.preventDefault();
+    const form=e.currentTarget, button=$('button[type="submit"]',form), name=$('#team-name').value.trim();
+    if(name.length<2)return toast('El nombre del equipo debe tener al menos 2 caracteres.','warning');
+    setBusy(button,true,'Creando…');
+    try {
+      await invokeManageUser({action:'create_team',name});
+      form.reset(); toast(`Equipo “${name}” creado.`); await loadAdminData();
+    } catch(error) { fail(error,'No se pudo crear el equipo'); }
+    finally { setBusy(button,false); }
+  });
+
   $('#btn-logout').addEventListener('click', () => sb.auth.signOut());
 
   // Navegación
@@ -759,9 +943,15 @@ function bindEvents() {
   // Nuevo reporte
   $('#new-weekend').addEventListener('change', updateWeekendHint);
   $('#new-files').addEventListener('change', e => {
-    $('#new-files-list').innerHTML = [...e.target.files].map(f => {
-      const big = f.size > MAX_FILE_MB * 1024 * 1024;
-      return `<li class="${big ? 'text-danger' : 'text-muted'}"><i class="bi bi-paperclip"></i> ${esc(f.name)} · ${(f.size / 1024 / 1024).toFixed(2)} MB${big ? ' (demasiado grande)' : ''}</li>`;
+    const files = [...e.target.files];
+    if (files.length > MAX_REPORT_IMAGES) {
+      e.target.value = '';
+      $('#new-files-list').innerHTML = '';
+      return toast(`Puedes adjuntar máximo ${MAX_REPORT_IMAGES} imágenes por reporte.`, 'warning');
+    }
+    $('#new-files-list').innerHTML = files.map(f => {
+      const invalid = !isImageFile(f) || f.size > MAX_FILE_MB * 1024 * 1024;
+      return `<li class="${invalid ? 'text-danger' : 'text-muted'}"><i class="bi bi-image"></i> ${esc(f.name)} · ${(f.size / 1024 / 1024).toFixed(2)} MB${invalid ? ' (formato no permitido o supera 10 MB)' : ''}</li>`;
     }).join('');
   });
   $('#form-new').addEventListener('submit', submitNewReport);
