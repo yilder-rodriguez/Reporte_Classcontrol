@@ -478,8 +478,7 @@ function renderBanner() {
   countdown.className=`alert ${remaining>0?'alert-info':'alert-danger'}`;
   countdown.textContent=done ? `Reporte enviado · límite ${due.toLocaleString('es-CO')}` : remaining>0 ? `Tiempo para entregar: ${Math.floor(remaining/86400000)} días, ${Math.floor(remaining%86400000/3600000)} horas · ${due.toLocaleString('es-CO')}` : state.extension?.status==='pendiente' ? 'Tu solicitud de prórroga está pendiente de revisión.' : state.extension?.status==='aprobada'&&new Date(state.extension.approved_until)>new Date() ? `Prórroga aprobada hasta ${new Date(state.extension.approved_until).toLocaleString('es-CO')}` : 'Venció el plazo. Solicita una prórroga adjuntando evidencia.';
   extension.classList.toggle('d-none',done||remaining>0||!!state.extension);
-  $('#new-weekend').disabled=!!(due<new Date()&&!done&&!(state.extension?.status==='aprobada'&&new Date(state.extension.approved_until)>new Date()));
-  $('#btn-save').disabled=$('#new-weekend').disabled;
+  updateWeekendHint();
 }
 
 function renderSchedules() {
@@ -527,7 +526,55 @@ function renderMine() {
 /* ---------- Nuevo reporte ---------- */
 function updateWeekendHint() {
   const v = $('#new-weekend').value;
-  $('#new-weekend-hint').textContent = v ? `Se registrará como: ${weekendLabel(snapISO(v))}` : '';
+  const hint = $('#new-weekend-hint');
+  const lock = $('#new-report-lock');
+  if (!v) {
+    hint.textContent = '';
+    lock.classList.add('d-none');
+    $('#new-files').disabled = false;
+    $('#btn-save').disabled = true;
+    return;
+  }
+
+  const weekend = snapISO(v);
+  const opensAt = parseISO(weekend);
+  const schedule = (state.schedules || []).find(item => item.weekend === weekend);
+  const dueAt = schedule?.due_at ? new Date(schedule.due_at) : null;
+  const extension = state.extension?.weekend === weekend ? state.extension : null;
+  const extensionOpen = extension?.status === 'aprobada' && new Date(extension.approved_until) > new Date();
+  const waiting = Date.now() < opensAt.getTime();
+  const expired = !!dueAt && dueAt <= new Date() && !extensionOpen;
+  let reason = '';
+  if (waiting) reason = `Las entregas para esta semana se habilitan el sábado ${opensAt.toLocaleDateString('es-CO')}.`;
+  else if (expired) reason = extension?.status === 'pendiente'
+    ? 'El plazo venció y tu solicitud de prórroga sigue pendiente.'
+    : 'El plazo de esta semana ya venció. Solicita una prórroga para poder entregar.';
+
+  hint.textContent = `Se registrará como: ${weekendLabel(weekend)}`;
+  lock.textContent = reason;
+  lock.classList.toggle('d-none', !reason);
+  lock.classList.toggle('alert-info', waiting);
+  lock.classList.toggle('alert-danger', expired);
+  $('#new-files').disabled = !!reason;
+  $('#btn-save').disabled = !!reason;
+}
+
+function reportSubmissionBlockReason(value) {
+  const weekend = snapISO(value);
+  const opensAt = parseISO(weekend);
+  if (Date.now() < opensAt.getTime()) {
+    return `Las entregas para esta semana se habilitan el sábado ${opensAt.toLocaleDateString('es-CO')}.`;
+  }
+  const schedule = (state.schedules || []).find(item => item.weekend === weekend);
+  const dueAt = schedule?.due_at ? new Date(schedule.due_at) : null;
+  const extension = state.extension?.weekend === weekend ? state.extension : null;
+  const extensionOpen = extension?.status === 'aprobada' && new Date(extension.approved_until) > new Date();
+  if (dueAt && dueAt <= new Date() && !extensionOpen) {
+    return extension?.status === 'pendiente'
+      ? 'El plazo venció y tu solicitud de prórroga sigue pendiente.'
+      : 'El plazo de esta semana ya venció. Solicita una prórroga para poder entregar.';
+  }
+  return '';
 }
 
 function initNewForm() {
@@ -559,6 +606,8 @@ async function submitNewReport(e) {
   const files = [...$('#new-files').files];
 
   if (!weekendVal) return toast('Elige el fin de semana.', 'warning');
+  const blockedReason = reportSubmissionBlockReason(weekendVal);
+  if (blockedReason) return toast(blockedReason, 'warning');
   if (!title) return toast('Escribe un título para el reporte.', 'warning');
   if (!files.length && !description) return toast('Escribe una descripción o adjunta evidencia.', 'warning');
   if (files.length > MAX_REPORT_IMAGES) return toast(`Puedes adjuntar máximo ${MAX_REPORT_IMAGES} imágenes por reporte.`, 'warning');
