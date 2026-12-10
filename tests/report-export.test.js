@@ -5,6 +5,7 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../js/report-export.js'), 'utf8');
+const proxySource = fs.readFileSync(path.join(__dirname, '../supabase/functions/filebeam-image/index.ts'), 'utf8');
 const metrics = { downloads: [], excelRows: 0, excelMerges: 0, excelImages: 0, powerpointFiles: [], slides: 0, shapes: 0, fetches: 0, warnings: 0, frozenRows: 0, styledHeader: false, weekendFormat: '' };
 
 class FakeSheet {
@@ -36,11 +37,11 @@ class FakeWorkbook {
     return new Uint8Array([80, 75, 3, 4]);
   } }; }
   addWorksheet(name, options) { this.sheet = new FakeSheet(options); return this.sheet; }
-  addImage(image) { this.images.push(image); return this.images.length - 1; }
+  addImage(image) { assert.equal(image.extension, 'png', 'Excel embeds normalized PNG images'); this.images.push(image); return this.images.length - 1; }
 }
 class FakePptx {
   constructor() { this.slides = []; }
-  addSlide() { const slide = { items: [], addText(text, opts) { assert.ok(text); assert.ok(opts.w > 0 && opts.h > 0); assert.ok(opts.x >= 0 && opts.y >= 0); assert.ok(opts.x + opts.w <= 13.34 && opts.y + opts.h <= 7.51, 'shape outside slide bounds'); this.items.push({ type: 'text', text }); metrics.shapes++; }, addImage(opts) { assert.ok(opts.data?.includes('base64,'), 'PPT image must be embedded base64'); assert.ok(opts.w > 0 && opts.h > 0); this.items.push({ type: 'image' }); metrics.shapes++; } }; this.slides.push(slide); metrics.slides++; return slide; }
+  addSlide() { const slide = { items: [], addText(text, opts) { assert.ok(text); assert.ok(opts.w > 0 && opts.h > 0); assert.ok(opts.x >= 0 && opts.y >= 0); assert.ok(opts.x + opts.w <= 13.34 && opts.y + opts.h <= 7.51, 'shape outside slide bounds'); this.items.push({ type: 'text', text }); metrics.shapes++; }, addImage(opts) { assert.ok(opts.data?.startsWith('data:image/png;base64,'), 'PPT embeds normalized PNG base64'); assert.ok(opts.w > 0 && opts.h > 0); this.items.push({ type: 'image' }); metrics.shapes++; } }; this.slides.push(slide); metrics.slides++; return slide; }
   async writeFile({ fileName }) { metrics.powerpointFiles.push(fileName); }
 }
 const fakeDocument = {
@@ -59,6 +60,7 @@ const context = {
   console: { warn() { metrics.warnings++; } },
   fetch: async (url, options = {}) => {
     metrics.fetches++;
+    metrics.lastFetch = { url, headers: options.headers || {} };
     if (url.includes('slow')) return new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
     if (url.includes('404')) return { ok: false, status: 404 };
     return { ok: true, headers: { get: () => '100' }, blob: async () => new Blob(['imagebytes'], { type: 'image/png' }) };
@@ -77,6 +79,15 @@ test('exportadores mantienen formato, recuperan imágenes fallidas y resisten ca
   assert.equal(metrics.frozenRows, 1, 'Excel freezes the column headers');
   assert.ok(metrics.styledHeader, 'Excel styles its header row');
   assert.match(metrics.weekendFormat, /dd mmm yyyy/, 'Excel writes weekend as a formatted date');
+
+  await api.excel({ reports: [mkReport(8, [{
+    url: 'https://files.filebeam.xyz/stored.png',
+    fetchUrl: 'https://project.supabase.co/functions/v1/filebeam-image?evidence_id=123',
+    accessToken: 'user-jwt', apiKey: 'public-anon-key'
+  }])], filename: 'proxy.xlsx' });
+  assert.match(metrics.lastFetch.url, /functions\/v1\/filebeam-image/, 'FileBeam bytes go through the authorized proxy');
+  assert.equal(metrics.lastFetch.headers.Authorization, 'Bearer user-jwt');
+  assert.equal(metrics.lastFetch.headers.apikey, 'public-anon-key');
 
   await api.powerpoint({ reports: regular, title: 'Informe', periodLabel: 'Semana', generated: 'Hoy', filename: 'smoke.pptx', roles: 'Backend' });
   assert.equal(metrics.powerpointFiles[0], 'smoke.pptx');
@@ -124,4 +135,7 @@ test('exportador aislado no llama a Supabase y conserva la lectura como única f
   assert.match(source, /workbook\.addImage/, 'Excel incrusta las imágenes');
   assert.match(source, /slide\.addImage\(\{ data:/, 'PowerPoint incrusta las imágenes base64');
   assert.match(source, /writeFile\(\{ fileName: filename \}\)/, 'PowerPoint genera el pptx');
+  assert.match(proxySource, /from\('evidences'\)\.select\('file_path'\)/, 'el proxy consulta la evidencia bajo RLS');
+  assert.doesNotMatch(proxySource, /\.insert\(|\.update\(|\.upsert\(|\.delete\(/, 'el proxy no escribe en Supabase');
+  assert.doesNotMatch(proxySource, /SUPABASE_SERVICE_ROLE_KEY/, 'el proxy no eleva permisos con service role');
 });

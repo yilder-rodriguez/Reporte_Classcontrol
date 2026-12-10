@@ -49,6 +49,7 @@ El formulario de registro público fue retirado. Fullstack crea las cuentas desd
 - Incluye título, descripción larga y hasta **10 imágenes por reporte** (incluye las agregadas después de enviar el reporte).
 - Solo se aceptan imágenes rasterizadas de hasta **10 MB cada una**.
 - Las imágenes nuevas se cargan a FileBeam mediante la Edge Function `filebeam-upload`; Supabase guarda el reporte, el enlace público y los metadatos, pero no los bytes de la imagen.
+- Las exportaciones leen esos enlaces mediante `filebeam-image`, que verifica el acceso con el JWT del usuario y las políticas RLS existentes, solo consulta la evidencia y devuelve los bytes para convertirlos a PNG en el navegador. Esta función no modifica ni borra los archivos ni sus enlaces.
 - FileBeam entrega enlaces públicos y su API no documenta borrado. Eliminar el registro del reporte no borra la imagen alojada en FileBeam. Las imágenes antiguas que ya estaban en el bucket privado de Supabase siguen usando sus enlaces temporales.
 - El equipo fullstack puede aprobar o rechazar entregas y dejar comentarios.
 
@@ -92,7 +93,8 @@ node --test tests/report-export.test.js
     └── functions/
         ├── create-user/index.ts       # Alta segura de integrantes
         ├── brevo-notify/index.ts      # Envío de correos mediante Brevo
-        └── filebeam-upload/index.ts   # Validación y carga de imágenes a FileBeam
+        ├── filebeam-upload/index.ts   # Validación y carga de imágenes a FileBeam
+        └── filebeam-image/index.ts    # Lectura autorizada de imágenes para exportar
 ```
 
 ## Instalación y configuración
@@ -128,6 +130,7 @@ supabase functions deploy create-user
 supabase functions deploy brevo-notify
 supabase functions deploy manage-user
 supabase functions deploy filebeam-upload
+supabase functions deploy filebeam-image
 ```
 
 En proyectos ya instalados, ejecuta en el SQL Editor las migraciones `supabase/migrations/20261206_filebeam_images.sql`, `supabase/migrations/20261206_team_roles_reports.sql` y `supabase/migrations/20261206_report_manager.sql`. La última agrega el rol gerente y sus permisos de solo lectura. En instalaciones nuevas, el esquema completo ya incluye los cambios.

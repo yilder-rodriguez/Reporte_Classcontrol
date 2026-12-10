@@ -22,6 +22,7 @@ const state = {
   user: null,
   profile: null,
   mine: [],      // reportes propios
+  schedules: [], // fechas límite visibles para la cuenta
   all: [],       // todos los reportes (solo admin)
   members: [],   // perfiles (solo admin)
   teams: [],
@@ -383,10 +384,13 @@ async function invokeManageUser(body) {
 }
 
 async function loadSchedule() {
-  const {data,error}=await sb.from('report_schedules').select('*').eq('weekend',currentWeekendISO()).maybeSingle();
+  const {data,error}=await sb.from('report_schedules').select('weekend,due_at')
+    .gte('weekend',currentWeekendISO()).order('weekend',{ascending:true}).limit(12);
   if(error) throw error;
   const {data:ext}=await sb.from('extension_requests').select('*').eq('user_id',state.user.id).eq('weekend',currentWeekendISO()).order('requested_at',{ascending:false}).limit(1).maybeSingle();
-  state.schedule=data; state.extension=ext;
+  state.schedules=data||[];
+  state.schedule=state.schedules.find(item=>item.weekend===currentWeekendISO())||null;
+  state.extension=ext;
 }
 
 /* ---------- Mis reportes ---------- */
@@ -410,12 +414,33 @@ function renderBanner() {
   $('#btn-save').disabled=$('#new-weekend').disabled;
 }
 
+function renderSchedules() {
+  const box=$('#schedule-list');
+  if(!box)return;
+  const schedules=state.schedules||[];
+  if(!schedules.length) {
+    box.innerHTML='<div class="text-muted small">Todavía no hay fechas límite programadas.</div>';
+    return;
+  }
+  box.innerHTML=schedules.map(schedule=>{
+    const due=new Date(schedule.due_at), submitted=state.mine.some(report=>report.weekend===schedule.weekend);
+    const expired=due<=new Date();
+    const label=submitted?'Reporte enviado':expired?'Plazo vencido':'Próxima';
+    const badge=submitted?'text-bg-success':expired?'text-bg-secondary':'text-bg-primary';
+    return `<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom py-2">
+      <div><strong>${esc(weekendLabel(schedule.weekend))}</strong><div class="small text-muted">Fecha límite: ${esc(due.toLocaleString('es-CO',{dateStyle:'medium',timeStyle:'short'}))}</div></div>
+      <span class="badge ${badge}">${label}</span>
+    </div>`;
+  }).join('');
+}
+
 function emptyRow(cols, text) {
   return `<tr><td colspan="${cols}"><div class="empty-state"><i class="bi bi-inbox"></i>${esc(text)}</div></td></tr>`;
 }
 
 function renderMine() {
   renderBanner();
+  renderSchedules();
   const wkVal = $('#mine-weekend').value;
   const wk = wkVal ? snapISO(wkVal) : '';
   const st = $('#mine-status').value;
@@ -791,7 +816,7 @@ async function loadExportEvidence(rows) {
   let evidenceResult;
   try {
     evidenceResult = await withTimeout(
-      sb.from('evidences').select('report_id,file_path,file_name,mime_type')
+      sb.from('evidences').select('id,report_id,file_path,file_name,mime_type')
         .in('report_id',rows.map(r=>r.id)).order('created_at'),
       12000, 'Tiempo de espera al consultar evidencias'
     );
@@ -820,12 +845,23 @@ async function loadExportEvidence(rows) {
   return byReport;
 }
 
-function makeExportRecords(rows, evidence) {
+async function makeExportRecords(rows, evidence) {
+  const { data: { session } } = await sb.auth.getSession();
+  const accessToken = session?.access_token;
   return rows.map(r => ({
     team: reportTeam(r), role: roleLabels[reportRole(r)] || reportRole(r), member: memberName(r.user_id),
     weekend: weekendLabel(r.weekend), weekendDate: parseISO(r.weekend), title: r.title || '', description: r.description || '',
     status: (STATUS[r.status] || STATUS.enviado).label, comment: r.admin_comment || '', created_at: r.created_at,
-    createdLabel: new Date(r.created_at).toLocaleString('es-CO'), evidences: evidence.get(r.id) || []
+    createdLabel: new Date(r.created_at).toLocaleString('es-CO'),
+    expectedEvidenceCount: r.evidences?.[0]?.count || 0,
+    evidences: (evidence.get(r.id) || []).map(item => ({
+      ...item,
+      fetchUrl: isFilebeamUrl(item.url) && item.id
+        ? `${CONFIG.SUPABASE_URL}/functions/v1/filebeam-image?evidence_id=${encodeURIComponent(item.id)}`
+        : item.url,
+      accessToken: isFilebeamUrl(item.url) ? accessToken : null,
+      apiKey: isFilebeamUrl(item.url) ? CONFIG.SUPABASE_ANON_KEY : null
+    }))
   }));
 }
 
@@ -839,8 +875,8 @@ async function exportExcel() {
   setBusy(button, true, 'Preparando Excel…');
   try {
     const evidence = await loadExportEvidence(rows);
-    await window.ReportExport.excel({ reports: makeExportRecords(rows, evidence), filename: exportFilename('xlsx') });
-    toast('Archivo Excel generado.');
+    const result = await window.ReportExport.excel({ reports: await makeExportRecords(rows, evidence), filename: exportFilename('xlsx') });
+    toast(result?.skippedImages ? `Excel generado; se omitieron ${result.skippedImages} imágenes. Confirma que filebeam-image esté desplegada.` : 'Archivo Excel generado.');
   } catch (error) { fail(error, 'No se pudo generar el Excel'); }
   finally { setBusy(button, false); }
 }
@@ -928,15 +964,15 @@ async function exportPowerPoint() {
   if (!rows.length) return toast('No hay datos para exportar.', 'warning');
   setBusy(button, true, 'Preparando PowerPoint…');
   try {
-    const evidence = await loadExportEvidence(rows), records = makeExportRecords(rows, evidence);
+    const evidence = await loadExportEvidence(rows), records = await makeExportRecords(rows, evidence);
     const roles = [...new Set([...rows.map(reportRole), ...state.members.filter(m => m.is_active !== false).map(m => m.role)])]
       .map(role => roleLabels[role] || role).sort((a, b) => a.localeCompare(b, 'es')).join(' · ') || 'Sin roles';
-    await window.ReportExport.powerpoint({
+    const result = await window.ReportExport.powerpoint({
       reports: records, title: 'Informe de trabajo del equipo ClassControl', periodLabel: exportPeriodLabel(),
       generated: new Date().toLocaleString('es-CO', { dateStyle: 'long', timeStyle: 'short' }),
       filename: exportFilename('pptx'), roles
     });
-    toast('Archivo PowerPoint generado.');
+    toast(result?.skippedImages ? `PowerPoint generado; se omitieron ${result.skippedImages} imágenes. Confirma que filebeam-image esté desplegada.` : 'Archivo PowerPoint generado.');
   } catch (error) { fail(error, 'No se pudo generar el PowerPoint'); }
   finally { setBusy(button, false); }
 }

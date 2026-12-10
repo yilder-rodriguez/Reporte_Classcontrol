@@ -16,18 +16,22 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function loadImage(url) {
-    if (!url) return null;
-    if (!imageCache.has(url)) imageCache.set(url, fetchAndNormalizeImage(url));
-    return imageCache.get(url);
+  async function loadImage(source) {
+    const evidence = typeof source === 'string' ? { url: source } : source;
+    if (!evidence?.url) return null;
+    const url = evidence.fetchUrl || evidence.url;
+    const cacheKey = `${url}|${evidence.accessToken || ''}`;
+    if (!imageCache.has(cacheKey)) imageCache.set(cacheKey, fetchAndNormalizeImage(url, evidence.accessToken, evidence.apiKey, evidence.url));
+    return imageCache.get(cacheKey);
   }
 
-  async function fetchAndNormalizeImage(url) {
+  async function fetchAndNormalizeImage(url, accessToken, apiKey, originalUrl) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), MAX_IMAGE_WAIT_MS);
     let bitmap;
     try {
-      const response = await fetch(url, { mode: 'cors', signal: controller.signal, cache: 'force-cache' });
+      const headers = { ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}), ...(apiKey ? { apikey: apiKey } : {}) };
+      const response = await fetch(url, { mode: 'cors', headers, signal: controller.signal, cache: 'force-cache' });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const contentLength = Number(response.headers.get('content-length') || 0);
       if (contentLength > MAX_IMAGE_BYTES) throw new Error('La imagen supera el tamaño permitido para exportación');
@@ -41,15 +45,10 @@
       canvas.height = Math.max(1, Math.round(bitmap.height * scale));
       const context = canvas.getContext('2d');
       if (!context) throw new Error('No se pudo preparar la imagen');
-      context.fillStyle = '#FFFFFF';
-      context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      let data = canvas.toDataURL('image/png'), extension = 'png';
-      if (data.length > 1_800_000) { data = canvas.toDataURL('image/jpeg', 0.86); extension = 'jpeg'; }
-      return { data, width: canvas.width, height: canvas.height, extension };
+      return { data: canvas.toDataURL('image/png'), width: canvas.width, height: canvas.height, extension: 'png' };
     } catch (error) {
-      console.warn('Se omitió una imagen durante la exportación:', url, error);
-      return null;
+      throw new Error(`No se pudo cargar ${originalUrl || url}: ${error instanceof Error ? error.message : error}`);
     } finally {
       bitmap?.close?.();
       clearTimeout(timeout);
@@ -104,11 +103,15 @@
       cell.border = { bottom: { style: 'medium', color: { argb: `FF${COLORS.blue}` } } };
     });
 
-    let nextRow = 2;
+    let nextRow = 2, skippedImages = 0;
     for (const report of reports) {
       const available = (report.evidences || []).filter(e => e.url);
-      const loaded = await Promise.all(available.map(async evidence => ({ evidence, image: await loadImage(evidence.url) })));
+      const loaded = await Promise.all(available.map(async evidence => {
+        try { return { evidence, image: await loadImage(evidence) }; }
+        catch (error) { console.warn('Se omitió una evidencia durante la exportación:', error); return { evidence, image: null }; }
+      }));
       const usable = loaded.filter(item => item.image);
+      skippedImages += Math.max(report.expectedEvidenceCount || 0, (report.evidences || []).length) - usable.length;
       const descriptionRows = Math.ceil(String(report.description || '').length / 180);
       const commentRows = Math.ceil(String(report.comment || '').length / 180);
       const titleRows = Math.ceil(String(report.title || '').length / 50);
@@ -135,7 +138,7 @@
         const imageId = workbook.addImage({ base64: image.data, extension: image.extension });
         sheet.addImage(imageId, { tl: { col, row: rowIndex - 1, colOff: 6, rowOff: 5 }, ext: { width: 118, height: 66 } });
       });
-      if (!usable.length && available.length) row.getCell(10).value = 'Evidencia no disponible';
+      if (!usable.length && ((report.expectedEvidenceCount || 0) > 0 || available.length)) row.getCell(10).value = 'Evidencia no disponible';
       nextRow = last + 1;
     }
     const widthRules = [
@@ -152,6 +155,7 @@
     sheet.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
     const buffer = await workbook.xlsx.writeBuffer();
     download(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), filename);
+    return { skippedImages };
   }
 
   async function buildPowerpoint({ reports, title, periodLabel, generated, filename, roles }) {
@@ -169,22 +173,28 @@
     cover.addText(`${periodLabel}\nGenerado: ${generated}\n${reports.length} reportes · ${new Set(reports.map(r => r.member)).size} integrantes`, { x: 0.75, y: 3, w: 11, h: 1.35, fontSize: 18, color: COLORS.ink, breakLine: false, margin: 0.03, valign: 'mid' });
     cover.addText(`Roles incluidos: ${roles}`, { x: 0.75, y: 5.1, w: 11.8, h: 0.9, fontSize: 14, color: COLORS.muted, breakLine: false, margin: 0.03, valign: 'top' });
 
+    let skippedImages = 0;
     for (const report of reports) {
-      const resolved = await Promise.all((report.evidences || []).filter(e => e.url).map(async evidence => ({ evidence, image: await loadImage(evidence.url) })));
+      const resolved = await Promise.all((report.evidences || []).filter(e => e.url).map(async evidence => {
+        try { return { evidence, image: await loadImage(evidence) }; }
+        catch (error) { console.warn('Se omitió una evidencia durante la exportación:', error); return { evidence, image: null }; }
+      }));
       const images = resolved.filter(item => item.image);
+      skippedImages += Math.max(report.expectedEvidenceCount || 0, (report.evidences || []).length) - images.length;
       const descriptionPages = splitText(report.description, images.length ? 700 : 1500);
       const commentPages = report.comment ? splitText(report.comment, 130) : [];
+      const hasMissingImages = (report.expectedEvidenceCount || 0) > images.length;
       const slide = ppt.addSlide();
       slide.addText('CLASSCONTROL  /  REPORTE', { x: 0.55, y: 0.25, w: 12.1, h: 0.28, fontSize: 10, bold: true, color: COLORS.blue, margin: 0 });
       slide.addText(report.title, { x: 0.55, y: 0.68, w: 12.1, h: 0.6, fontSize: 23, bold: true, color: COLORS.navy, breakLine: false, margin: 0.02, valign: 'mid' });
       slide.addText(`${report.member} · ${report.role} · ${report.team}\n${report.weekend} · ${report.createdLabel} · ${report.status}`, { x: 0.58, y: 1.38, w: 12, h: 0.62, fontSize: 11, color: COLORS.muted, breakLine: false, margin: 0.02, valign: 'mid' });
-      const textW = images.length ? 6.05 : 12.1;
+      const textW = images.length || hasMissingImages ? 6.05 : 12.1;
       slide.addText(descriptionPages[0], { x: 0.58, y: 2.2, w: textW, h: 4.2, fontSize: 14, color: COLORS.ink, breakLine: false, margin: 0.06, valign: 'top', paraSpaceAfterPt: 5 });
       if (images.length) {
         const image = images[0];
         slide.addImage({ data: image.image.data, ...fitImage(image.image, 7, 2.2, 5.55, 3.8), altText: image.evidence.file_name || 'Evidencia' });
         slide.addText(image.evidence.file_name || 'Evidencia adjunta', { x: 7, y: 6.12, w: 5.55, h: 0.28, fontSize: 9, color: COLORS.muted, margin: 0 });
-      } else if ((report.evidences || []).some(e => e.url)) {
+      } else if (hasMissingImages || (report.evidences || []).some(e => e.url)) {
         slide.addText('Evidencia no disponible para incrustar.', { x: 7, y: 2.25, w: 5.4, h: 0.5, fontSize: 12, italic: true, color: COLORS.muted, margin: 0.02 });
       }
       if (commentPages.length === 1) slide.addText(`Comentario de revisión: ${commentPages[0]}`, { x: 0.58, y: 6.7, w: 12, h: 0.42, fontSize: 10, color: COLORS.muted, breakLine: false, margin: 0.02 });
@@ -212,6 +222,7 @@
       }
     }
     await ppt.writeFile({ fileName: filename });
+    return { skippedImages };
   }
 
   async function withImageCache(exportFn, options) {
