@@ -459,6 +459,7 @@ async function loadSchedule() {
   state.schedules=data||[];
   state.schedule=state.schedules.find(item=>item.weekend===currentWeekendISO())||null;
   state.extension=ext;
+  renderSubmissionWeeks();
 }
 
 /* ---------- Mis reportes ---------- */
@@ -529,26 +530,24 @@ function updateWeekendHint() {
   const hint = $('#new-weekend-hint');
   const lock = $('#new-report-lock');
   if (!v) {
+    const hasSchedules = (state.schedules || []).length > 0;
+    const reason = hasSchedules
+      ? 'Selecciona una semana programada por Full Stack para habilitar la entrega.'
+      : 'Full Stack aún no ha programado semanas de entrega.';
     hint.textContent = '';
-    lock.classList.add('d-none');
-    $('#new-files').disabled = false;
+    lock.textContent = reason;
+    lock.classList.remove('d-none', 'alert-danger');
+    lock.classList.add('alert-info');
+    $('#new-files').disabled = true;
     $('#btn-save').disabled = true;
     return;
   }
 
   const weekend = snapISO(v);
-  const opensAt = parseISO(weekend);
   const schedule = (state.schedules || []).find(item => item.weekend === weekend);
-  const dueAt = schedule?.due_at ? new Date(schedule.due_at) : null;
-  const extension = state.extension?.weekend === weekend ? state.extension : null;
-  const extensionOpen = extension?.status === 'aprobada' && new Date(extension.approved_until) > new Date();
-  const waiting = Date.now() < opensAt.getTime();
-  const expired = !!dueAt && dueAt <= new Date() && !extensionOpen;
-  let reason = '';
-  if (waiting) reason = `Las entregas para esta semana se habilitan el sábado ${opensAt.toLocaleDateString('es-CO')}.`;
-  else if (expired) reason = extension?.status === 'pendiente'
-    ? 'El plazo venció y tu solicitud de prórroga sigue pendiente.'
-    : 'El plazo de esta semana ya venció. Solicita una prórroga para poder entregar.';
+  const reason = reportSubmissionBlockReason(weekend);
+  const waiting = !!schedule && Date.now() < parseISO(weekend).getTime();
+  const expired = !!schedule && !waiting && !!reason;
 
   hint.textContent = `Se registrará como: ${weekendLabel(weekend)}`;
   lock.textContent = reason;
@@ -559,13 +558,44 @@ function updateWeekendHint() {
   $('#btn-save').disabled = !!reason;
 }
 
+function renderSubmissionWeeks() {
+  const select = $('#new-weekend');
+  if (!select) return;
+  const previous = select.value;
+  const schedules = state.schedules || [];
+  if (!schedules.length) {
+    select.innerHTML = '<option value="">No hay semanas programadas</option>';
+    select.disabled = true;
+    updateWeekendHint();
+    return;
+  }
+
+  select.disabled = false;
+  select.innerHTML = '<option value="">Selecciona una semana programada…</option>' + schedules.map(schedule => {
+    const reason = reportSubmissionBlockReason(schedule.weekend);
+    const dueAt = new Date(schedule.due_at);
+    const status = reason.includes('sábado')
+      ? ` · Abre el ${parseISO(schedule.weekend).toLocaleDateString('es-CO')}`
+      : reason ? ' · Plazo vencido' : ` · Límite ${dueAt.toLocaleDateString('es-CO')}`;
+    return `<option value="${esc(schedule.weekend)}" ${reason ? 'disabled' : ''}>${esc(weekendLabel(schedule.weekend))}${esc(status)}</option>`;
+  }).join('');
+
+  const available = schedules.filter(schedule => !reportSubmissionBlockReason(schedule.weekend));
+  const preferred = schedules.find(schedule => schedule.weekend === previous && !reportSubmissionBlockReason(schedule.weekend))
+    || schedules.find(schedule => schedule.weekend === currentWeekendISO() && !reportSubmissionBlockReason(schedule.weekend))
+    || available[0];
+  select.value = preferred?.weekend || '';
+  updateWeekendHint();
+}
+
 function reportSubmissionBlockReason(value) {
   const weekend = snapISO(value);
   const opensAt = parseISO(weekend);
+  const schedule = (state.schedules || []).find(item => item.weekend === weekend);
+  if (!schedule) return 'Full Stack aún no ha programado entregas para esta semana.';
   if (Date.now() < opensAt.getTime()) {
     return `Las entregas para esta semana se habilitan el sábado ${opensAt.toLocaleDateString('es-CO')}.`;
   }
-  const schedule = (state.schedules || []).find(item => item.weekend === weekend);
   const dueAt = schedule?.due_at ? new Date(schedule.due_at) : null;
   const extension = state.extension?.weekend === weekend ? state.extension : null;
   const extensionOpen = extension?.status === 'aprobada' && new Date(extension.approved_until) > new Date();
@@ -579,9 +609,8 @@ function reportSubmissionBlockReason(value) {
 
 function initNewForm() {
   $('#form-new').reset();
-  $('#new-weekend').value = currentWeekendISO();
+  renderSubmissionWeeks();
   $('#new-files-list').innerHTML = '';
-  updateWeekendHint();
 }
 
 async function uploadEvidences(reportId, files, onProgress) {
