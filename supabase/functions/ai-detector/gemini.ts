@@ -34,16 +34,29 @@ export async function analyzeReport(report: {
 }
 
 async function generate(input: string | Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mime_type: string }>): Promise<AnalysisResult> {
-  const response = await client().interactions.create({
-    model: MODEL,
-    input,
-    store: false,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: ANALYSIS_JSON_SCHEMA,
-    },
-  });
+  let response;
+  try {
+    response = await client().interactions.create({
+      model: MODEL,
+      input,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: ANALYSIS_JSON_SCHEMA,
+      },
+    });
+  } catch (error) {
+    const detail = error && typeof error === 'object' ? error as Record<string, unknown> : {};
+    const status = Number(detail.status ?? detail.statusCode ?? detail.code);
+    const message = error instanceof Error ? error.message : 'Error sin detalle';
+    console.error('Gemini rechazó la solicitud del detector.', { status: Number.isFinite(status) ? status : null, message: message.slice(0, 500) });
+    if (status === 401 || status === 403) throw new Error('GEMINI_AUTH_ERROR');
+    if (status === 400) throw new Error('GEMINI_REQUEST_ERROR');
+    if (status === 404) throw new Error('GEMINI_MODEL_ERROR');
+    if (status === 429) throw new Error('GEMINI_QUOTA_ERROR');
+    throw new Error('GEMINI_UPSTREAM_ERROR');
+  }
   const text = response.output_text;
   if (!text) throw new Error('Gemini no devolvió un resultado.');
   return validateAnalysis(JSON.parse(text));

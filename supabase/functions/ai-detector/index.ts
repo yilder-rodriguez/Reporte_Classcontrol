@@ -195,7 +195,12 @@ serve(async req => {
   } catch (error) {
     console.error('Falló el módulo de análisis IA.', errorMessage(error));
     const message = errorMessage(error);
-    const status = /Falta configurar el secreto GEMINI_API_KEY/.test(message) ? 503 : 500;
-    return json({ error: status === 503 ? message : 'No se pudo completar el análisis. Intenta de nuevo más tarde.' }, status);
+    if (message === 'GEMINI_AUTH_ERROR') return json({ error: 'Google rechazó la clave. Reemplaza GEMINI_API_KEY en Supabase por una clave válida.' }, 502);
+    if (message === 'GEMINI_REQUEST_ERROR') return json({ error: 'Gemini rechazó el formato del análisis. Revisa los registros de ai-detector en Supabase.' }, 502);
+    if (message === 'GEMINI_MODEL_ERROR') return json({ error: 'Gemini no reconoció el modelo configurado. Revisa el modelo y los registros de ai-detector.' }, 502);
+    if (message === 'GEMINI_QUOTA_ERROR') return json({ error: 'Gemini alcanzó el límite de uso. Revisa la cuota de la API y vuelve a intentar.' }, 429);
+    if (message === 'GEMINI_UPSTREAM_ERROR') return json({ error: 'Gemini no respondió correctamente. Revisa los registros de ai-detector en Supabase.' }, 502);
+    const missingKey = /Falta configurar el secreto GEMINI_API_KEY/.test(message);
+    return json({ error: missingKey ? message : 'No se pudo completar el análisis. Revisa los registros de ai-detector en Supabase.' }, missingKey ? 503 : 500);
   }
 });
