@@ -193,14 +193,23 @@
                   <label class="form-label fw-semibold" for="ai-report-select">Selecciona el reporte de un integrante</label>
                   <select id="ai-report-select" class="form-select mb-3"><option value="">Cargando reportes…</option></select>
                   <p class="form-text">Se analizarán el título, la descripción y hasta cinco imágenes de evidencia de FileBeam asociadas al reporte.</p>
-                  <button id="ai-analyze-report" class="btn btn-primary" type="button"><i class="bi bi-search me-1"></i>Analizar reporte</button>
+                  <p class="form-text">Gemini y Groq usan claves y cuotas separadas. “Comparar ambos” realiza una llamada a cada proveedor.</p>
+                  <div class="d-flex flex-wrap gap-2">
+                    <button id="ai-report-gemini" class="btn btn-primary" type="button"><i class="bi bi-stars me-1"></i>Analizar con Gemini</button>
+                    <button id="ai-report-groq" class="btn btn-outline-dark" type="button"><i class="bi bi-lightning-charge me-1"></i>Analizar con Groq</button>
+                    <button id="ai-report-both" class="btn btn-outline-secondary" type="button">Comparar ambos</button>
+                  </div>
                 </div>
                 <div id="ai-code-panel" class="d-none">
                   <label class="form-label fw-semibold" for="ai-code-input">Pega el código que quieres revisar</label>
                   <textarea id="ai-code-input" class="form-control font-monospace" rows="14" maxlength="30000" placeholder="Pega aquí un fragmento de código (máximo 30.000 caracteres)…"></textarea>
                   <div class="d-flex justify-content-between align-items-center mt-2">
                     <span class="form-text">No pegues claves, contraseñas ni datos personales.</span>
-                    <button id="ai-analyze-code" class="btn btn-primary" type="button"><i class="bi bi-search me-1"></i>Analizar código</button>
+                    <div class="d-flex flex-wrap gap-2">
+                      <button id="ai-code-gemini" class="btn btn-primary" type="button"><i class="bi bi-stars me-1"></i>Analizar con Gemini</button>
+                      <button id="ai-code-groq" class="btn btn-outline-dark" type="button"><i class="bi bi-lightning-charge me-1"></i>Analizar con Groq</button>
+                      <button id="ai-code-both" class="btn btn-outline-secondary" type="button">Comparar ambos</button>
+                    </div>
                   </div>
                 </div>
                 <div id="ai-analysis-result" class="mt-4" aria-live="polite"></div>

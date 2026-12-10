@@ -283,14 +283,15 @@ function renderAIDetectorReports() {
   }).join('');
 }
 
-function renderAIResult(result, extraNotice = '') {
+function renderAIResult(result, provider, extraNotice = '') {
   const percent = Math.max(0, Math.min(100, Number(result.confidence_percentage) || 0));
   const riskClasses = { Bajo: 'success', Medio: 'warning', Alto: 'danger' };
   const riskClass = riskClasses[result.risk_level] || 'secondary';
   const assessment = result.is_ai_generated ? 'Señales compatibles con generación por IA' : 'Señales insuficientes para estimar generación por IA';
   const indicators = Array.isArray(result.indicators) ? result.indicators : [];
-  $('#ai-analysis-result').innerHTML = `
-    <div class="border rounded-3 p-3 p-md-4 bg-light">
+  return `
+    <div class="border rounded-3 p-3 p-md-4 bg-light mb-3">
+      <h5 class="fw-bold mb-3">Resultado de ${esc(provider)}</h5>
       <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
         <div><div class="small text-muted">${esc(assessment)}</div><div class="display-6 fw-bold">${percent}%</div></div>
         <span class="badge text-bg-${riskClass} fs-6">Riesgo ${esc(result.risk_level || 'Sin determinar')}</span>
@@ -303,25 +304,32 @@ function renderAIResult(result, extraNotice = '') {
     </div>`;
 }
 
-async function runAIDetector(button, payload, busyText) {
+async function runAIDetector(button, payload, busyText, providers) {
   if (!isExactFullstack()) return toast('Este módulo está disponible únicamente para Full Stack.', 'danger');
   const resultBox = $('#ai-analysis-result');
   resultBox.innerHTML = '<div class="text-muted"><span class="spinner-border spinner-border-sm me-2"></span>Analizando…</div>';
   setBusy(button, true, busyText);
   try {
-    const { data, error } = await sb.functions.invoke('ai-detector', { body: payload });
-    if (error) {
-      let message = error.message;
-      try { const response = await error.context?.json(); message = response?.error || response?.message || message; } catch {}
-      throw new Error(message);
-    }
-    renderAIResult(data.result, data.notice || '');
-  } catch (error) {
-    let message = error?.message || 'No se pudo completar el análisis.';
-    if (/failed to send a request to the edge function/i.test(message)) {
-      message = 'El navegador no pudo conectarse con la función ai-detector. Comprueba que esté desplegada en este mismo proyecto de Supabase y revisa Edge Functions → ai-detector → Logs. Este error ocurre antes de consultar la clave de Gemini.';
-    }
-    resultBox.innerHTML = `<div class="alert alert-danger mb-0">${esc(message)}</div>`;
+    const outcomes = await Promise.all(providers.map(async provider => {
+      const functionName = provider === 'Groq' ? 'ai-detector-groq' : 'ai-detector';
+      try {
+        const { data, error } = await sb.functions.invoke(functionName, { body: payload });
+        if (error) {
+          let message = error.message;
+          try { const response = await error.context?.json(); message = response?.error || response?.message || message; } catch {}
+          if (/failed to send a request to the edge function/i.test(message)) {
+            message = `No se pudo conectar con ${functionName}. Confirma que esa función esté desplegada en este proyecto de Supabase y revisa sus Logs.`;
+          }
+          throw new Error(message);
+        }
+        return { provider, data };
+      } catch (error) {
+        return { provider, error: error?.message || 'No se pudo completar el análisis.' };
+      }
+    }));
+    resultBox.innerHTML = outcomes.map(outcome => outcome.error
+      ? `<div class="alert alert-danger"><strong>${esc(outcome.provider)}:</strong> ${esc(outcome.error)}</div>`
+      : renderAIResult(outcome.data.result, outcome.provider, outcome.data.notice || '')).join('');
   } finally {
     setBusy(button, false);
   }
@@ -1103,17 +1111,32 @@ function bindEvents() {
     }
   });
 
-  $('#ai-analyze-report').addEventListener('click', () => {
+  const bindAIButtons = (buttons, payloadFactory, label) => buttons.forEach(({ selector, providers }) => {
+    $(selector).addEventListener('click', () => {
+      const payload = payloadFactory();
+      if (!payload) return;
+      runAIDetector($(selector), payload, `Analizando con ${label}…`, providers);
+    });
+  });
+  bindAIButtons([
+    { selector: '#ai-report-gemini', providers: ['Gemini'] },
+    { selector: '#ai-report-groq', providers: ['Groq'] },
+    { selector: '#ai-report-both', providers: ['Gemini', 'Groq'] },
+  ], () => {
     const reportId = $('#ai-report-select').value;
-    if (!reportId) return toast('Selecciona un reporte para analizar.', 'warning');
-    runAIDetector($('#ai-analyze-report'), { type: 'report', reportId }, 'Analizando reporte…');
-  });
-  $('#ai-analyze-code').addEventListener('click', () => {
+    if (!reportId) { toast('Selecciona un reporte para analizar.', 'warning'); return null; }
+    return { type: 'report', reportId };
+  }, 'reporte');
+  bindAIButtons([
+    { selector: '#ai-code-gemini', providers: ['Gemini'] },
+    { selector: '#ai-code-groq', providers: ['Groq'] },
+    { selector: '#ai-code-both', providers: ['Gemini', 'Groq'] },
+  ], () => {
     const code = $('#ai-code-input').value.trim();
-    if (!code) return toast('Pega el código que quieres analizar.', 'warning');
-    if (code.length > 30000) return toast('El código supera el límite de 30.000 caracteres.', 'warning');
-    runAIDetector($('#ai-analyze-code'), { type: 'code', code }, 'Analizando código…');
-  });
+    if (!code) { toast('Pega el código que quieres analizar.', 'warning'); return null; }
+    if (code.length > 30000) { toast('El código supera el límite de 30.000 caracteres.', 'warning'); return null; }
+    return { type: 'code', code };
+  }, 'código');
 
   // Mis reportes
   ['#mine-weekend', '#mine-status'].forEach(s => $(s).addEventListener('input', renderMine));
