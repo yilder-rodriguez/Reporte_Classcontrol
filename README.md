@@ -56,6 +56,7 @@ El formulario de registro público fue retirado. Fullstack crea las cuentas desd
 ### Fechas y entregas pendientes
 
 - Fullstack define una fecha y hora de entrega para cada semana.
+- Las cuentas de integrante y fullstack ven las próximas fechas programadas en su página de reportes, aunque sean de semanas futuras.
 - El integrante ve el tiempo restante en el inicio.
 - Después del vencimiento, la base de datos impide enviar el reporte de esa semana.
 - El panel muestra quién entregó y quién falta. Fullstack puede enviar un recordatorio por correo a los pendientes con el botón **Avisar**.

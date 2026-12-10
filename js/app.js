@@ -41,6 +41,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
 
 const isAdmin = () => state.profile?.role === 'admin';
 const isFullstack = () => ['admin', 'fullstack'].includes(state.profile?.role);
+const isExactFullstack = () => state.profile?.role === 'fullstack';
 const isReportManager = () => state.profile?.role === 'gerente';
 const statusBadge = s => {
   const m = STATUS[s] || STATUS.enviado;
@@ -246,6 +247,7 @@ async function enterApp() {
   $('#nav-role').textContent = roleLabels[state.profile.role] || 'Integrante';
   const canViewTeamReports = isFullstack() || isReportManager();
   $('#tab-admin').classList.toggle('d-none', !canViewTeamReports);
+  $('#tab-ai-detector').classList.toggle('d-none', !isExactFullstack());
   $('#tab-admin button').textContent = isReportManager() ? 'Reportes del equipo' : 'Panel del equipo';
   $('#admin-management').classList.toggle('d-none', !isFullstack());
   ['mine','new'].forEach(view => {
@@ -257,15 +259,68 @@ async function enterApp() {
   $('#adm-weekend').value = isReportManager() ? '' : currentWeekendISO();
   if (isReportManager()) $('#adm-export-period').value = 'all';
   await refreshAll();
+  if (isExactFullstack()) renderAIDetectorReports();
   showView(isReportManager() ? 'admin' : 'mine');
 }
 
 /* ---------- Navegación ---------- */
 function showView(name) {
   if (isReportManager() && name !== 'admin') return;
+  if (name === 'ai-detector' && !isExactFullstack()) return;
   $$('[data-view-panel]').forEach(p => p.classList.toggle('d-none', p.dataset.viewPanel !== name));
   $$('#main-tabs .nav-link').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   window.scrollTo({ top: 0 });
+}
+
+/* ---------- Detector IA: reporte/FileBeam y código ---------- */
+function renderAIDetectorReports() {
+  const select = $('#ai-report-select');
+  if (!select || !isExactFullstack()) return;
+  const reports = [...state.all].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  select.innerHTML = '<option value="">Selecciona un reporte…</option>' + reports.map(report => {
+    const member = memberName(report.user_id);
+    return `<option value="${esc(report.id)}">${esc(member)} · ${esc(weekendLabel(report.weekend))} · ${esc(report.title || 'Sin título')}</option>`;
+  }).join('');
+}
+
+function renderAIResult(result, extraNotice = '') {
+  const percent = Math.max(0, Math.min(100, Number(result.confidence_percentage) || 0));
+  const riskClasses = { Bajo: 'success', Medio: 'warning', Alto: 'danger' };
+  const riskClass = riskClasses[result.risk_level] || 'secondary';
+  const assessment = result.is_ai_generated ? 'Señales compatibles con generación por IA' : 'Señales insuficientes para estimar generación por IA';
+  const indicators = Array.isArray(result.indicators) ? result.indicators : [];
+  $('#ai-analysis-result').innerHTML = `
+    <div class="border rounded-3 p-3 p-md-4 bg-light">
+      <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+        <div><div class="small text-muted">${esc(assessment)}</div><div class="display-6 fw-bold">${percent}%</div></div>
+        <span class="badge text-bg-${riskClass} fs-6">Riesgo ${esc(result.risk_level || 'Sin determinar')}</span>
+      </div>
+      <div class="progress mb-3" role="progressbar" aria-label="Estimación de IA" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar ${percent >= 67 ? 'bg-danger' : percent >= 34 ? 'bg-warning' : 'bg-success'}" style="width:${percent}%"></div></div>
+      <p class="mb-3">${esc(result.summary || '')}</p>
+      ${indicators.length ? `<h6 class="fw-semibold">Señales observadas</h6><ul class="mb-0">${indicators.map(item => `<li>${esc(item)}</li>`).join('')}</ul>` : ''}
+      ${extraNotice ? `<p class="small text-muted mt-3 mb-0">${esc(extraNotice)}</p>` : ''}
+      <p class="small text-muted mt-3 mb-0">El porcentaje es una estimación del modelo, no una probabilidad calibrada ni una prueba de autoría.</p>
+    </div>`;
+}
+
+async function runAIDetector(button, payload, busyText) {
+  if (!isExactFullstack()) return toast('Este módulo está disponible únicamente para Full Stack.', 'danger');
+  const resultBox = $('#ai-analysis-result');
+  resultBox.innerHTML = '<div class="text-muted"><span class="spinner-border spinner-border-sm me-2"></span>Analizando…</div>';
+  setBusy(button, true, busyText);
+  try {
+    const { data, error } = await sb.functions.invoke('ai-detector', { body: payload });
+    if (error) {
+      let message = error.message;
+      try { const response = await error.context?.json(); message = response?.error || response?.message || message; } catch {}
+      throw new Error(message);
+    }
+    renderAIResult(data.result, data.notice || '');
+  } catch (error) {
+    resultBox.innerHTML = `<div class="alert alert-danger mb-0">${esc(error?.message || 'No se pudo completar el análisis.')}</div>`;
+  } finally {
+    setBusy(button, false);
+  }
 }
 
 /* ---------- Carga de datos ---------- */
@@ -319,6 +374,7 @@ async function loadAdminData() {
   state.extensions = extensions.data || [];
   state.teams = teams.error ? [] : (teams.data || []);
   state.teamMemberships = memberships.error ? [] : (memberships.data || []);
+  if (isExactFullstack()) renderAIDetectorReports();
   if (teams.error || memberships.error) {
     console.warn('La información de reportes cargó, pero no se pudieron cargar los equipos. Ejecuta la migración 20261206_team_roles_reports.sql en Supabase.', teams.error || memberships.error);
   }
@@ -1029,6 +1085,30 @@ function bindEvents() {
     const g = e.target.closest('[data-goto]');
     if (g) showView(g.dataset.goto);
     if (e.target.closest('#banner-new')) { e.preventDefault(); showView('new'); }
+    const mode = e.target.closest('[data-ai-mode]');
+    if (mode) {
+      const reportMode = mode.dataset.aiMode === 'report';
+      $('#ai-report-panel').classList.toggle('d-none', !reportMode);
+      $('#ai-code-panel').classList.toggle('d-none', reportMode);
+      $$('[data-ai-mode]').forEach(button => {
+        const active = button === mode;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-selected', String(active));
+      });
+      $('#ai-analysis-result').innerHTML = '';
+    }
+  });
+
+  $('#ai-analyze-report').addEventListener('click', () => {
+    const reportId = $('#ai-report-select').value;
+    if (!reportId) return toast('Selecciona un reporte para analizar.', 'warning');
+    runAIDetector($('#ai-analyze-report'), { type: 'report', reportId }, 'Analizando reporte…');
+  });
+  $('#ai-analyze-code').addEventListener('click', () => {
+    const code = $('#ai-code-input').value.trim();
+    if (!code) return toast('Pega el código que quieres analizar.', 'warning');
+    if (code.length > 30000) return toast('El código supera el límite de 30.000 caracteres.', 'warning');
+    runAIDetector($('#ai-analyze-code'), { type: 'code', code }, 'Analizando código…');
   });
 
   // Mis reportes

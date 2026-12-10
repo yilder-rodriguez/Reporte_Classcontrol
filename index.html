@@ -85,6 +85,7 @@
         <li class="nav-item"><button class="nav-link active" data-view="mine" type="button"><i class="bi bi-folder2-open me-1"></i>Mis reportes</button></li>
         <li class="nav-item"><button class="nav-link" data-view="new" type="button"><i class="bi bi-plus-circle me-1"></i>Nuevo reporte</button></li>
         <li class="nav-item d-none" id="tab-admin"><button class="nav-link" data-view="admin" type="button"><i class="bi bi-shield-check me-1"></i>Panel del equipo</button></li>
+        <li class="nav-item d-none" id="tab-ai-detector"><button class="nav-link" data-view="ai-detector" type="button"><i class="bi bi-stars me-1"></i>Detector IA</button></li>
       </ul>
 
       <!-- ---------- Mis reportes ---------- -->
@@ -165,6 +166,44 @@
                     <button id="btn-save" type="submit" class="btn btn-primary"><i class="bi bi-send me-1"></i>Enviar reporte</button>
                   </div>
                 </form>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------- Detector de IA (solo Full Stack) ---------- -->
+      <section data-view-panel="ai-detector" class="d-none">
+        <div class="row justify-content-center">
+          <div class="col-xl-10">
+            <div class="mb-3">
+              <h3 class="fw-bold mb-1"><i class="bi bi-stars me-2 text-primary"></i>Análisis de contenido</h3>
+              <p class="text-muted mb-0">Analiza un reporte y sus evidencias guardadas en FileBeam, o pega código fuente.</p>
+            </div>
+            <div class="alert alert-warning small" role="note">El resultado es una estimación probabilística del modelo. No demuestra quién creó el contenido ni sustituye una verificación criptográfica.</div>
+            <div class="card border-0 shadow-sm">
+              <div class="card-header bg-white border-0 pt-3">
+                <div class="nav nav-pills gap-2" role="tablist" aria-label="Tipo de análisis">
+                  <button class="nav-link active" id="ai-mode-report" type="button" role="tab" aria-selected="true" data-ai-mode="report"><i class="bi bi-file-earmark-text me-1"></i>Reporte y evidencias</button>
+                  <button class="nav-link" id="ai-mode-code" type="button" role="tab" aria-selected="false" data-ai-mode="code"><i class="bi bi-code-slash me-1"></i>Código fuente</button>
+                </div>
+              </div>
+              <div class="card-body p-4">
+                <div id="ai-report-panel">
+                  <label class="form-label fw-semibold" for="ai-report-select">Selecciona el reporte de un integrante</label>
+                  <select id="ai-report-select" class="form-select mb-3"><option value="">Cargando reportes…</option></select>
+                  <p class="form-text">Se analizarán el título, la descripción y hasta cinco imágenes de evidencia de FileBeam asociadas al reporte.</p>
+                  <button id="ai-analyze-report" class="btn btn-primary" type="button"><i class="bi bi-search me-1"></i>Analizar reporte</button>
+                </div>
+                <div id="ai-code-panel" class="d-none">
+                  <label class="form-label fw-semibold" for="ai-code-input">Pega el código que quieres revisar</label>
+                  <textarea id="ai-code-input" class="form-control font-monospace" rows="14" maxlength="30000" placeholder="Pega aquí un fragmento de código (máximo 30.000 caracteres)…"></textarea>
+                  <div class="d-flex justify-content-between align-items-center mt-2">
+                    <span class="form-text">No pegues claves, contraseñas ni datos personales.</span>
+                    <button id="ai-analyze-code" class="btn btn-primary" type="button"><i class="bi bi-search me-1"></i>Analizar código</button>
+                  </div>
+                </div>
+                <div id="ai-analysis-result" class="mt-4" aria-live="polite"></div>
               </div>
             </div>
           </div>
