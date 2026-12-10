@@ -317,7 +317,11 @@ async function runAIDetector(button, payload, busyText) {
     }
     renderAIResult(data.result, data.notice || '');
   } catch (error) {
-    resultBox.innerHTML = `<div class="alert alert-danger mb-0">${esc(error?.message || 'No se pudo completar el análisis.')}</div>`;
+    let message = error?.message || 'No se pudo completar el análisis.';
+    if (/failed to send a request to the edge function/i.test(message)) {
+      message = 'El navegador no pudo conectarse con la función ai-detector. Comprueba que esté desplegada en este mismo proyecto de Supabase y revisa Edge Functions → ai-detector → Logs. Este error ocurre antes de consultar la clave de Gemini.';
+    }
+    resultBox.innerHTML = `<div class="alert alert-danger mb-0">${esc(message)}</div>`;
   } finally {
     setBusy(button, false);
   }
