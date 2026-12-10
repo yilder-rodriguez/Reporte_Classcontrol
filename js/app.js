@@ -87,6 +87,12 @@ function fail(err, ctx) {
   toast(`${ctx}: ${err?.message || err}`, 'danger');
 }
 
+function withTimeout(promise, ms, message) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })])
+    .finally(() => clearTimeout(timer));
+}
+
 function setBusy(btn, busy, text) {
   if (busy) {
     btn.dataset.label = btn.innerHTML;
@@ -757,12 +763,6 @@ function renderMissing() {
       : '<span class="text-success"><i class="bi bi-check-circle-fill me-1"></i>Todos entregaron o ya solicitaron permiso.</span>';
 }
 
-function csvCell(v) {
-  let s = String(v ?? '');
-  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // evita inyección de fórmulas en Excel
-  return `"${s.replace(/"/g, '""')}"`;
-}
-
 function exportRows() {
   const period=$('#adm-export-period').value, value=$('#adm-weekend').value;
   const base=state.all.filter(r=>{
@@ -788,42 +788,61 @@ function exportPeriodLabel() {
 async function loadExportEvidence(rows) {
   const byReport = new Map(rows.map(r=>[r.id,[]]));
   if(!rows.length)return byReport;
-  const {data:evidences,error}=await sb.from('evidences').select('report_id,file_path,file_name,mime_type')
-    .in('report_id',rows.map(r=>r.id)).order('created_at');
-  if(error)throw error;
-  const legacy=evidences.filter(e=>!isFilebeamUrl(e.file_path));
-  const signed=legacy.length?await sb.storage.from(BUCKET).createSignedUrls(legacy.map(e=>e.file_path),3600):{data:[],error:null};
-  if(signed.error)throw signed.error;
+  let evidenceResult;
+  try {
+    evidenceResult = await withTimeout(
+      sb.from('evidences').select('report_id,file_path,file_name,mime_type')
+        .in('report_id',rows.map(r=>r.id)).order('created_at'),
+      12000, 'Tiempo de espera al consultar evidencias'
+    );
+  } catch(error) {
+    console.warn('No se pudieron consultar las evidencias; se exportarán los reportes sin imágenes.', error);
+    return byReport;
+  }
+  const {data:evidences,error}=evidenceResult;
+  if(error) { console.warn('No se pudieron consultar las evidencias; se exportarán los reportes sin imágenes.', error); return byReport; }
+  const legacy=(evidences||[]).filter(e=>!isFilebeamUrl(e.file_path));
+  let signed={data:[],error:null};
+  if(legacy.length) {
+    try {
+      signed=await withTimeout(
+        sb.storage.from(BUCKET).createSignedUrls(legacy.map(e=>e.file_path),3600),
+        12000, 'Tiempo de espera al firmar evidencias'
+      );
+    } catch(error) { signed={data:[],error}; }
+  }
+  if(signed.error) console.warn('No se pudieron firmar algunas evidencias antiguas; se exportarán las evidencias disponibles.', signed.error);
   const signedByPath=new Map((signed.data||[]).map(x=>[x.path,x.signedUrl]));
-  evidences.forEach(e=>{
+  (evidences||[]).forEach(e=>{
     const url=isFilebeamUrl(e.file_path)?e.file_path:signedByPath.get(e.file_path);
-    byReport.get(e.report_id)?.push({...e,url});
+    byReport.get(e.report_id)?.push({...e,url:url||null});
   });
   return byReport;
 }
 
-async function exportCSV() {
-  const rows = exportRows();
-  if (!rows.length) return toast('No hay datos para exportar.', 'warning');
-  let evidence;
-  try { evidence=await loadExportEvidence(rows); }
-  catch(error) { return fail(error,'No se pudieron cargar las imágenes del informe'); }
-  const head = ['Equipo', 'Rol al entregar', 'Integrante', 'Fin de semana (sábado)', 'Título', 'Descripción completa', 'Estado', 'Comentario admin', 'Enlaces de imágenes', 'Enviado'];
-  const lines = [head.map(csvCell).join(',')];
-  rows.forEach(r => lines.push([
-    reportTeam(r), roleLabels[reportRole(r)]||reportRole(r), memberName(r.user_id), r.weekend, r.title, r.description || '',
-    (STATUS[r.status] || STATUS.enviado).label, r.admin_comment || '', (evidence.get(r.id)||[]).map(e=>e.url||e.file_path).join(' | '),
-    new Date(r.created_at).toLocaleString('es-CO')
-  ].map(csvCell).join(',')));
+function makeExportRecords(rows, evidence) {
+  return rows.map(r => ({
+    team: reportTeam(r), role: roleLabels[reportRole(r)] || reportRole(r), member: memberName(r.user_id),
+    weekend: weekendLabel(r.weekend), weekendDate: parseISO(r.weekend), title: r.title || '', description: r.description || '',
+    status: (STATUS[r.status] || STATUS.enviado).label, comment: r.admin_comment || '', created_at: r.created_at,
+    createdLabel: new Date(r.created_at).toLocaleString('es-CO'), evidences: evidence.get(r.id) || []
+  }));
+}
 
-  const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `informe_classcontrol_${$('#adm-export-period').value}_${$('#adm-weekend').value || currentWeekendISO()}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(a.href);
+function exportFilename(extension) {
+  return `informe_classcontrol_${window.ReportExport.safeFilenamePart($('#adm-export-period').value)}_${window.ReportExport.safeFilenamePart($('#adm-weekend').value || currentWeekendISO())}.${extension}`;
+}
+
+async function exportExcel() {
+  const button = $('#adm-export'), rows = exportRows();
+  if (!rows.length) return toast('No hay datos para exportar.', 'warning');
+  setBusy(button, true, 'Preparando Excel…');
+  try {
+    const evidence = await loadExportEvidence(rows);
+    await window.ReportExport.excel({ reports: makeExportRecords(rows, evidence), filename: exportFilename('xlsx') });
+    toast('Archivo Excel generado.');
+  } catch (error) { fail(error, 'No se pudo generar el Excel'); }
+  finally { setBusy(button, false); }
 }
 
 async function requestExtension() {
@@ -864,6 +883,7 @@ function renderAdminRequests() {
 }
 
 async function exportHTML(kind) {
+  if(kind!=='word') return;
   const rows=exportRows(); if(!rows.length)return toast('No hay datos para exportar.','warning');
   const period=$('#adm-export-period').value, periodLabel=exportPeriodLabel();
   let evidence;
@@ -871,40 +891,6 @@ async function exportHTML(kind) {
   catch(error) { return fail(error,'No se pudieron cargar las imágenes del informe'); }
   const dateGenerated=new Date().toLocaleString('es-CO',{dateStyle:'long',timeStyle:'short'});
   const title=`Informe de trabajo · Sistema ClassControl · ${periodLabel}`;
-  if(kind==='ppt') {
-    if(!window.PptxGenJS)return toast('No cargó el generador de PowerPoint.','danger');
-    const ppt=new window.PptxGenJS(); ppt.layout='LAYOUT_WIDE'; ppt.author='ClassControl';
-    const cover=ppt.addSlide();
-    cover.background={color:'F5F7FF'};
-    cover.addText('EQUIPO DEL SISTEMA CLASSCONTROL',{x:.7,y:.8,w:11.8,h:.5,fontSize:16,bold:true,color:'4F46E5'});
-    cover.addText('Informe de trabajo del equipo',{x:.7,y:1.55,w:11.8,h:.8,fontSize:30,bold:true,color:'172554'});
-    cover.addText(`${periodLabel}\nGenerado: ${dateGenerated}\n${rows.length} reportes · ${new Set(rows.map(r=>r.user_id)).size} integrantes`,{x:.7,y:2.7,w:11.8,h:1.2,fontSize:18,color:'334155'});
-    const roles=[...new Set([...rows.map(reportRole),...state.members.filter(m=>m.is_active!==false).map(m=>m.role)])].map(role=>roleLabels[role]||role).sort((a,b)=>a.localeCompare(b,'es')).join(' · ');
-    cover.addText(`Roles incluidos: ${roles}`,{x:.7,y:4.3,w:11.8,h:1,fontSize:16,color:'334155',breakLine:false,fit:'shrink'});
-    for(const r of rows){
-      const slide=ppt.addSlide();
-      const images=(evidence.get(r.id)||[]).filter(e=>e.url&&e.mime_type?.startsWith('image/'));
-      slide.addText('EQUIPO DEL SISTEMA CLASSCONTROL',{x:.55,y:.25,w:12,h:.3,fontSize:11,bold:true,color:'4F46E5'});
-      slide.addText(r.title,{x:.55,y:.75,w:12,h:.6,fontSize:24,bold:true,color:'172554',fit:'shrink'});
-      slide.addText(`${memberName(r.user_id)} · ${roleLabels[reportRole(r)]||reportRole(r)} · Equipo: ${reportTeam(r)}\n${weekendLabel(r.weekend)} · ${new Date(r.created_at).toLocaleString('es-CO')} · ${(STATUS[r.status]||STATUS.enviado).label}`,{x:.55,y:1.45,w:12,h:.7,fontSize:12,color:'475569',breakLine:false,fit:'shrink'});
-      slide.addText(r.description||'Sin descripción.',{x:.55,y:2.3,w:images.length?6.1:12,h:4.5,fontSize:15,color:'1E293B',breakLine:false,fit:'shrink',valign:'top'});
-      if(images.length) {
-        slide.addImage({path:images[0].url,x:7.0,y:2.3,w:5.7,h:4.1,sizing:{type:'contain',w:5.7,h:4.1},hyperlink:{url:images[0].url},altText:images[0].file_name});
-        slide.addText(images[0].file_name,{x:7.0,y:6.48,w:5.7,h:.25,fontSize:9,color:'475569',fit:'shrink'});
-      }
-      if(r.admin_comment)slide.addText(`Revisión: ${r.admin_comment}`,{x:.55,y:6.9,w:12,h:.35,fontSize:10,color:'475569',breakLine:false,fit:'shrink'});
-      for(let i=1;i<images.length;i+=4){
-        const gallery=ppt.addSlide();
-        gallery.addText(`Evidencias · ${memberName(r.user_id)} · ${r.title}`,{x:.55,y:.25,w:12,h:.45,fontSize:17,bold:true,color:'253478',fit:'shrink'});
-        images.slice(i,i+4).forEach((img,j)=>{
-          const x = j % 2 === 0 ? 0.6 : 6.85, y = j < 2 ? 1.15 : 4.05;
-          gallery.addImage({path:img.url,x,y,w:5.7,h:2.25,sizing:{type:'contain',w:5.7,h:2.25},hyperlink:{url:img.url},altText:img.file_name});
-          gallery.addText(img.file_name,{x,y:y+2.28,w:5.7,h:.25,fontSize:9,color:'475569',fit:'shrink'});
-        });
-      }
-    }
-    await ppt.writeFile({fileName:`informe_classcontrol_${period}_${$('#adm-weekend').value||currentWeekendISO()}.pptx`}); return;
-  }
   const grouped=new Map();
   rows.forEach(r=>{
     const key=reportTeam(r); if(!grouped.has(key))grouped.set(key,[]); grouped.get(key).push(r);
@@ -935,6 +921,24 @@ async function exportHTML(kind) {
     body{font-family:Arial,sans-serif;color:#172033;line-height:1.5;margin:36px}h1{font-size:28px;color:#253478;margin-bottom:4px}h2{color:#253478;border-bottom:1px solid #ccd3e8;padding-bottom:6px}h2.team{margin-top:34px;background:#f2f4fb;padding:10px}h3{color:#3949ab;margin-top:22px}h4{margin:14px 0 4px}.cover{border-bottom:4px solid #4f46e5;padding-bottom:20px;margin-bottom:26px}.muted,.meta{color:#526078}.report{border:1px solid #d7dced;border-radius:8px;padding:16px;margin:14px 0 22px;page-break-inside:avoid}.description{white-space:pre-wrap}.images{display:flex;flex-wrap:wrap;gap:12px}.images figure{margin:0;width:31%;}.images img{width:100%;max-height:280px;object-fit:contain;border:1px solid #d7dced;border-radius:5px}.images figcaption{font-size:11px;color:#526078}.no-report{margin-top:30px;background:#f8fafc;padding:12px}@media print{body{margin:18mm}.report{break-inside:avoid}}
     </style></head><body><header class="cover"><p><strong>EQUIPO DEL SISTEMA CLASSCONTROL</strong></p><h1>Informe de trabajo del equipo</h1><p><strong>Período:</strong> ${esc(periodLabel)}<br><strong>Fecha de generación:</strong> ${esc(dateGenerated)}<br><strong>Reportes:</strong> ${rows.length} · <strong>Integrantes con entregas:</strong> ${new Set(rows.map(r=>r.user_id)).size}<br><strong>Roles incluidos:</strong> ${esc(roleSummary)}</p><p>Este informe reúne el trabajo descrito por cada integrante, su equipo y rol al momento de la entrega, las fechas, revisiones y evidencias adjuntas.</p></header>${teamSections}${noReportHtml}<footer><hr><small>ClassControl · Informe generado el ${esc(dateGenerated)}</small></footer></body></html>`;
   const blob=new Blob([doc],{type:'application/msword;charset=utf-8'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`informe_classcontrol_${period}_${$('#adm-weekend').value||currentWeekendISO()}.doc`;a.click();URL.revokeObjectURL(a.href);
+}
+
+async function exportPowerPoint() {
+  const button = $('#adm-ppt'), rows = exportRows();
+  if (!rows.length) return toast('No hay datos para exportar.', 'warning');
+  setBusy(button, true, 'Preparando PowerPoint…');
+  try {
+    const evidence = await loadExportEvidence(rows), records = makeExportRecords(rows, evidence);
+    const roles = [...new Set([...rows.map(reportRole), ...state.members.filter(m => m.is_active !== false).map(m => m.role)])]
+      .map(role => roleLabels[role] || role).sort((a, b) => a.localeCompare(b, 'es')).join(' · ') || 'Sin roles';
+    await window.ReportExport.powerpoint({
+      reports: records, title: 'Informe de trabajo del equipo ClassControl', periodLabel: exportPeriodLabel(),
+      generated: new Date().toLocaleString('es-CO', { dateStyle: 'long', timeStyle: 'short' }),
+      filename: exportFilename('pptx'), roles
+    });
+    toast('Archivo PowerPoint generado.');
+  } catch (error) { fail(error, 'No se pudo generar el PowerPoint'); }
+  finally { setBusy(button, false); }
 }
 
 /* ---------- Eventos ---------- */
@@ -1021,13 +1025,13 @@ function bindEvents() {
   ['#adm-weekend', '#adm-member', '#adm-status'].forEach(s => $(s).addEventListener('input', renderAdmin));
   $('#adm-search').addEventListener('input', renderAdmin);
   $('#adm-all-weekends').addEventListener('click', () => { $('#adm-weekend').value = ''; renderAdmin(); });
-  $('#adm-export').addEventListener('click', exportCSV);
+  $('#adm-export').addEventListener('click', exportExcel);
   $('#btn-extension').addEventListener('click', requestExtension);
   $('#btn-schedule').addEventListener('click', saveSchedule);
   $('#btn-notify-missing').addEventListener('click', async()=>{const {error}=await sb.functions.invoke('brevo-notify',{body:{action:'missing_members',weekend:snapISO($('#schedule-weekend').value)}});if(error)return fail(error,'No se pudieron notificar los pendientes');toast('Avisos enviados a quienes faltan.');});
   $('#adm-missing').addEventListener('click', async e=>{const button=e.target.closest('[data-request-permission]');if(!button)return;setBusy(button,true,'Enviando…');const {error}=await sb.functions.invoke('brevo-notify',{body:{action:'request_extension_invite',weekend:button.dataset.weekend,reportId:button.dataset.requestPermission}});if(error){setBusy(button,false);return fail(error,'No se pudo enviar el correo');}toast('Correo enviado al integrante.');});
   $('#adm-word').addEventListener('click', () => exportHTML('word'));
-  $('#adm-ppt').addEventListener('click', () => exportHTML('ppt'));
+  $('#adm-ppt').addEventListener('click', exportPowerPoint);
   $('#schedule-weekend').value = currentWeekendISO();
   $('#adm-body').addEventListener('click', e => {
     const tr = e.target.closest('tr[data-id]');

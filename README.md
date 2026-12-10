@@ -25,6 +25,7 @@ Aplicación web para organizar los reportes semanales de ClassControl. Cada inte
 | **Supabase** | Inicio de sesión, base de datos PostgreSQL, permisos RLS, almacenamiento privado y ejecución de funciones. |
 | **Brevo API** | Envío de correos de fechas límite, entregas y reportes pendientes. |
 | **PptxGenJS** | Generación de presentaciones `.pptx` desde el panel de reportes. |
+| **ExcelJS** | Generación de libros `.xlsx` con formato e imágenes incrustadas. |
 
 ## Roles
 
@@ -65,10 +66,16 @@ El formulario de registro público fue retirado. Fullstack crea las cuentas desd
 
 ### Exportaciones
 
-- **Excel:** archivo CSV compatible con Excel.
+- **Excel:** archivo `.xlsx` con formato corporativo y evidencias incrustadas cuando están disponibles.
 - **Word:** informe del equipo agrupado por equipo y rol, con descripción completa, fecha, estado, comentarios e imágenes.
-- **PowerPoint:** presentación del período con el resumen de integrantes, roles, equipos, descripciones e imágenes.
+- **PowerPoint:** presentación del período con el resumen de integrantes, roles, equipos, descripciones e imágenes incrustadas. Las evidencias que no cargan dentro del tiempo límite se omiten y no detienen la exportación.
 - Se puede exportar una semana, un mes o todos los reportes. La semana o mes se toma de la fecha elegida en el filtro de fecha del panel.
+
+Para ejecutar las pruebas de exportación con datos e imágenes simulados (sin conectarse a Supabase):
+
+```bash
+node --test tests/report-export.test.js
+```
 
 ## Estructura del proyecto
 
@@ -76,7 +83,8 @@ El formulario de registro público fue retirado. Fullstack crea las cuentas desd
 .
 ├── index.html                         # Pantallas de la aplicación
 ├── style/styles.css                   # Estilos propios
-├── js/app.js                          # Interacción y lógica del navegador
+├── js/app.js                          # Interacción, consultas y preparación de informes
+├── js/report-export.js                # Generación aislada de Excel y PowerPoint
 ├── js/config.js                       # URL y clave pública de Supabase
 ├── assets/classcontrol-icon.png       # Logo e ícono de pestaña
 └── supabase/
